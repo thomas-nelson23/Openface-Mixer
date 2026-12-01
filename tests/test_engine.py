@@ -160,10 +160,20 @@ class ServiceTest(unittest.TestCase):
                              [["is-enabled", unit], ["enable", unit]])
             self.assertEqual(self.run_recorded(e.enable), [["is-enabled", unit]])
 
+    def test_disable(self):
+        for key, unit in (("digiface", "openface-mixer-engine.service"),
+                          ("ff802", "openface-mixer-engine@ff802.service")):
+            e = engine.Engine(DEVICES[key])
+            self.assertEqual(self.run_recorded(e.disable),
+                             [["is-enabled", unit], ["disable", unit]])
+            # already off: systemd is not asked to reload its units for nothing
+            self.assertEqual(self.run_recorded(e.disable, enabled=False), [["is-enabled", unit]])
+
     def test_enable_without_systemd(self):
         for error in (FileNotFoundError, engine.subprocess.TimeoutExpired("systemctl", 5)):
             with mock.patch.object(engine.subprocess, "run", side_effect=error):
                 engine.Engine(DEVICES["digiface"]).enable()
+                engine.Engine(DEVICES["digiface"]).disable()
 
 
 if __name__ == "__main__":

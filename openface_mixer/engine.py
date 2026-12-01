@@ -182,16 +182,26 @@ class Engine:
                          stdin=subprocess.DEVNULL, start_new_session=True)
         return True, f"started {b}"
 
+    def _systemctl(self, verb):
+        return subprocess.run(["systemctl", "--user", verb, self.dev.service],
+                              capture_output=True, timeout=5).returncode
+
     def enable(self):
         """Start the engine at every login from now on, so it restores the device's mix. For
         once the interface has been seen: nobody gets an engine and a playback sink for a
         device they don't have."""
-        def systemctl(verb):
-            return subprocess.run(["systemctl", "--user", verb, self.dev.service],
-                                  capture_output=True, timeout=5).returncode
         try:
-            if systemctl("is-enabled"):     # enabling again would make systemd reload its units
-                systemctl("enable")
+            if self._systemctl("is-enabled"):   # enabling again would make systemd reload units
+                self._systemctl("enable")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def disable(self):
+        """Start the engine at login no more (Settings > Start engine at login off): it then
+        runs while the app does. Not stopped here; the window stops it when it closes."""
+        try:
+            if not self._systemctl("is-enabled"):
+                self._systemctl("disable")
         except (OSError, subprocess.TimeoutExpired):
             pass
 

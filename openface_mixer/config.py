@@ -164,10 +164,12 @@ def save_state(st, dev=DEFAULT):
     atomic_write(matrix_file(dev), matrix_file_bytes(st, dev))
 
 
-def save_sinks(st, dev=DEFAULT):
+def save_sinks(st, dev=DEFAULT, desktop=True):
     """Write sinks.conf for the engine if the list changed. Returns True if it was written
-    (the engine is then told to read it, Engine.reload_sinks)."""
-    text = sinks.file_text(st["sinks"], dev)
+    (the engine is then told to read it, Engine.reload_sinks). Without desktop (Settings >
+    Desktop outputs and inputs off) the file lists none, so the engine makes no PipeWire nodes
+    and leaves the interface's channels alone; st["sinks"] is kept for switching it on again."""
+    text = sinks.file_text(st["sinks"] if desktop else [], dev)
     path = sinks_file(dev)
     try:
         if path.read_text() == text:
@@ -216,6 +218,28 @@ def load_update_prefs():
     chosen = ui.get("update_channel")
     known = any(chosen == key for key, *_rest in CHANNELS)
     return ui.get("update_check") is not False, chosen if known else "releases"
+
+
+ENGINE_PREFS = ("engine_at_login", "desktop_audio")
+
+
+def load_engine_prefs(dev=DEFAULT):
+    """{"engine_at_login": ..., "desktop_audio": ...} for dev: start its engine at every
+    login, and make its desktop outputs and inputs in PipeWire. Both are on, as they always
+    were, unless switched off in Settings for this computer (save_engine_pref): ui.json keeps
+    {key: {device key: False}}, and anything unclear there is on."""
+    ui = load_ui()
+    return {key: not (isinstance(ui.get(key), dict) and ui[key].get(dev.key) is False)
+            for key in ENGINE_PREFS}
+
+
+def save_engine_pref(dev, key, on):
+    if key not in ENGINE_PREFS:
+        raise ValueError(key)
+    kept = load_ui().get(key)
+    kept = dict(kept) if isinstance(kept, dict) else {}
+    kept[dev.key] = bool(on)
+    save_ui(**{key: kept})
 
 
 def load_meter_prefs(ui=None):

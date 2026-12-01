@@ -11,7 +11,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import hdspe, sinks, theme, updater
-from .config import PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_update_prefs, save_ui
+from .config import (
+    PEAK_HOLDS, UI_SCALES, load_engine_prefs, load_meter_prefs, load_update_prefs,
+    save_engine_pref, save_ui,
+)
 from .devices import DEVICES, connected, group_title
 from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
@@ -343,6 +346,7 @@ class SettingsPanel(QWidget):
     layout_recalled = Signal(int)    # show the channels as this slot has them
     ui_scale_changed = Signal(float) # chosen scale; the window reopens laid out at it
     restart_requested = Signal()
+    engine_pref_changed = Signal(str, bool)   # config.ENGINE_PREFS key, on; already saved
     update_waiting = Signal(bool)    # a check found an update (the gear button shows a dot)
     _update_result = Signal(str, object)  # (step, result or UpdateError), from a worker thread
     UPDATE_PROMPT = "Check GitHub for a newer Openface Mixer."
@@ -397,6 +401,27 @@ class SettingsPanel(QWidget):
         el.addWidget(self.use_btn, el.rowCount(), 0, 1, 2)
         self.eng_btn = QPushButton("Restart engine")
         el.addWidget(self.eng_btn, el.rowCount(), 0, 1, 2)
+        prefs = load_engine_prefs(dev)
+        self.engine_prefs = {}
+        for key, text, tip in (
+                ("engine_at_login", "Start engine at login",
+                 "On: the engine starts with your session and puts the mix back whenever the "
+                 "interface appears, as TotalMix does, without the app open.\n"
+                 "Off: the engine runs only while Openface Mixer is running. The interface "
+                 "keeps its last mix either way."),
+                ("desktop_audio", "Desktop outputs and inputs",
+                 "On: apps can play to and record from the interface through Openface "
+                 "Mixer's PipeWire outputs and inputs (\u201cOpenface Mixer Playback\u201d), "
+                 "linked to its channels for you.\n"
+                 "Off: none are made, and the interface's channels are left alone for your "
+                 "own routing (qpwgraph, a DAW, JACK). Your outputs and inputs are kept for "
+                 "when you switch it on again.")):
+            box = QCheckBox(text)
+            box.setChecked(prefs[key])
+            box.setToolTip(tip)
+            box.toggled.connect(lambda on, k=key: self._engine_pref(k, on))
+            el.addWidget(box, el.rowCount(), 0, 1, 2)
+            self.engine_prefs[key] = box
         el.setColumnStretch(1, 1)
         lay.addWidget(eng)
 
@@ -634,6 +659,13 @@ class SettingsPanel(QWidget):
         else:
             QTimer(self, singleShot=True, interval=self.STARTUP_CHECK_MS,
                    timeout=self._startup_check).start()
+
+    def _engine_pref(self, key, on):
+        try:
+            save_engine_pref(self.dev, key, on)
+        except OSError:
+            pass                    # applies all the same, until the window closes
+        self.engine_pref_changed.emit(key, on)
 
     def _startup_check(self):
         """Look for an update once, saying nothing unless there is one."""
@@ -1264,8 +1296,11 @@ class SettingsPanel(QWidget):
             self.routes_label.setText("—")
         self.eng_label.setText(light(CYAN, "Running") if status["processing"] else
                                light(RED, "Not responding"))
-        value, tip = desktop_audio(
-            self.dev, self.st.get("sinks", sinks.default_list(self.dev)), status)
+        if self.engine_prefs["desktop_audio"].isChecked():
+            value, tip = desktop_audio(
+                self.dev, self.st.get("sinks", sinks.default_list(self.dev)), status)
+        else:
+            value, tip = light(OFF, "Off"), "Switched off below: no desktop outputs or inputs."
         self.sink_label.setText(value)
         self.sink_label.setToolTip(tip)
         self.show_status_note(note)

@@ -98,13 +98,16 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - **Desktop outputs and inputs:** right-click a playback strip → *Add desktop output…* for a
   stereo sink on that pair ("Openface Music" on playback 3/4), or an input strip → *Add desktop
   input…* for a mono or stereo source a chat app can record from. Rename or remove them from the
-  same menu.
+  same menu. To do your own routing (qpwgraph, a DAW, JACK), untick **Desktop outputs and
+  inputs** under Status: none are made and the interface's channels are left alone, and your
+  list comes back when you tick it again.
 - **PipeWire's sample rate and buffer** at the end of the Clock box: Auto, or a rate from 44.1
   to 192 kHz and a buffer from 32 to 2048 frames.
 - **Several interfaces:** pick the device in the settings panel. Each has its own mix, presets
   and engine, so a Digiface and a Fireface can run side by side.
 - **Always on:** the mix keeps running with the window closed. A small engine service restores
-  it at login.
+  it at login. Untick **Start engine at login** under Status to run the engine only while
+  Openface Mixer is running; the interface keeps its last mix either way.
 
 > **How mixing works:** Openface Mixer drives the interface's own DSP mixer (over USB on the
 > Digiface, over FireWire or USB MIDI on the Firefaces, through `snd-hdspm` or `snd-hdspe` on the HDSPe cards), like TotalMix, so input monitoring has no added latency and the mix keeps running in the
@@ -159,7 +162,8 @@ make install
 This installs to `~/.local` (or `make install PREFIX=/somewhere/else`), adds **Openface Mixer**
 to your app menu and installs the engine's user services. An interface's engine is switched on
 for every login the first time Openface Mixer sees that interface, so there is no engine or
-playback sink for hardware you don't have.
+playback sink for hardware you don't have. Both can be switched off per interface under Status:
+**Start engine at login** and **Desktop outputs and inputs**.
 
 Remove it with `make uninstall` (with the same `PREFIX=` if you gave one). That also removes
 the *Start at login* entries. The udev rules belong to root, so it prints the one command that

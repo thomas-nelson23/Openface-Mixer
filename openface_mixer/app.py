@@ -141,6 +141,7 @@ class MainWindow(QMainWindow):
         body.addWidget(self.tabs, 1)
         self.settings = SettingsPanel(self.hw, dev, self.st, self.ui_scale)
         self.settings.eng_btn.clicked.connect(self.restart_engine)
+        self.settings.engine_pref_changed.connect(self.engine_pref_changed)
         self.settings.device_selected.connect(self.switch_device)
         self.settings.hw_changed.connect(self.push_matrix)
         self.settings.notice.connect(self.notify)
@@ -1729,11 +1730,24 @@ class MainWindow(QMainWindow):
 
     def sync_sinks(self):
         """Write the desktop sinks and sources for the engine if they changed, and tell it."""
-        if save_sinks(self.st, self.dev):
+        if save_sinks(self.st, self.dev, self.engine_pref("desktop_audio")):
             self.engine.reload_sinks()
 
     def poll_pw_clock(self):
         self.settings.read_pw_clock()   # PipeWire's rate and buffer may have changed meanwhile
+
+    def engine_pref(self, key):
+        """A Settings > Status switch (config.ENGINE_PREFS) as it is now."""
+        return self.settings.engine_prefs[key].isChecked()
+
+    def engine_pref_changed(self, key, on):
+        if key == "engine_at_login":
+            if not on:
+                self.engine.disable()
+            elif self._hw_active:   # as when the interface is seen: not for one never seen
+                self.engine.enable()
+        else:
+            self.sync_sinks()       # the engine makes or removes its PipeWire nodes
 
     def ensure_engine(self):
         if self.engine.outdated():
@@ -1848,7 +1862,12 @@ class MainWindow(QMainWindow):
         self.status.setText(txt)
         active = s is not None and s["hw"] == "active"
         if active and not self._hw_active:
-            self.engine.enable()        # the interface is there: restore its mix at every login
+            # the interface is there: restore its mix at every login, unless that was
+            # switched off (then also undo an enable made meanwhile, e.g. by the installer)
+            if self.engine_pref("engine_at_login"):
+                self.engine.enable()
+            else:
+                self.engine.disable()
         self._hw_active = active
         if self.dev.family == "latter":
             if active and self.dev.bus == "FireWire":
@@ -1925,6 +1944,8 @@ class MainWindow(QMainWindow):
             return
         if self.cue is not None:        # the interface keeps mixing: Main Out's own mix again
             self.set_cue(self.cue, False)
+        if not self.engine_pref("engine_at_login"):
+            self.engine.stop()          # it runs while the app does; the hardware keeps the mix
         super().closeEvent(e)
 
 

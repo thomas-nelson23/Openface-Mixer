@@ -410,6 +410,29 @@ class UiScaleTest(unittest.TestCase):
         config.UI_FILE.write_bytes(b"\xff\xfe")
         self.assertEqual(config.load_update_prefs(), (True, "releases"))
 
+    def test_engine_switches(self):
+        dig, ff = DEVICES["digiface"], DEVICES["ff802"]
+        on = {"engine_at_login": True, "desktop_audio": True}
+        self.assertEqual(config.load_engine_prefs(dig), on)      # as before there were any
+        config.save_engine_pref(dig, "engine_at_login", False)
+        config.save_engine_pref(dig, "desktop_audio", False)
+        config.save_engine_pref(ff, "desktop_audio", False)
+        self.assertEqual(config.load_engine_prefs(dig),
+                         {"engine_at_login": False, "desktop_audio": False})
+        self.assertEqual(config.load_engine_prefs(ff), {**on, "desktop_audio": False})
+        config.save_engine_pref(dig, "engine_at_login", True)
+        self.assertEqual(config.load_engine_prefs(dig), {**on, "desktop_audio": False})
+        with self.assertRaises(ValueError):
+            config.save_engine_pref(dig, "something", False)
+        # damaged or hand-edited: anything unclear is on
+        for damaged in ('{"engine_at_login": false, "desktop_audio": "off"}',
+                        '{"engine_at_login": {"digiface": 0}, "desktop_audio": []}',
+                        '{"engine_at_login": {"digiface": null}}', "[]", "{not json"):
+            config.UI_FILE.write_text(damaged)
+            self.assertEqual(config.load_engine_prefs(dig), on, damaged)
+        config.save_engine_pref(dig, "desktop_audio", False)     # over a damaged file
+        self.assertEqual(config.load_engine_prefs(dig), {**on, "desktop_audio": False})
+
     def test_meter_options(self):
         default = {"meter_rms": True, "peak_hold": 1.5, "over_samples": 1}
         self.assertEqual(config.load_meter_prefs(), default)

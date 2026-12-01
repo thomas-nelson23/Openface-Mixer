@@ -171,6 +171,19 @@ class StateTest(unittest.TestCase):
         self.assertTrue(config.save_sinks(st, dev))
         self.assertFalse(config.save_sinks(st, dev))
 
+    def test_desktop_audio_off_lists_none_and_keeps_the_list(self):
+        dev = DEVICES["digiface"]
+        st, _ = config.load_state(dev)
+        st["sinks"].append(sink(2))
+        kept = [dict(e) for e in st["sinks"]]
+        path = config.sinks_file(dev)
+        self.assertTrue(config.save_sinks(st, dev, desktop=False))
+        self.assertEqual(path.read_text(), sinks.file_text([], dev))
+        self.assertFalse(config.save_sinks(st, dev, desktop=False))
+        self.assertEqual(st["sinks"], kept)
+        self.assertTrue(config.save_sinks(st, dev))        # on again: all of them come back
+        self.assertEqual(path.read_text(), sinks.file_text(kept, dev))
+
 
 def done(stdout="", code=0, stderr=""):
     return subprocess.CompletedProcess([], code, stdout, stderr)

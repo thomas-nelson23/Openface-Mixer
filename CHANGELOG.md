@@ -7,6 +7,7 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ### New
 
+- Settings → Status: *Start engine at login* and *Desktop outputs and inputs*, both on as before. Untick the first to run the engine only while Openface Mixer is running, or the second to leave the interface's channels to your own PipeWire routing (qpwgraph, a DAW, JACK).
 - *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
 
 ## 0.4.0 (2026-11-18)

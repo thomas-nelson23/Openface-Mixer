@@ -21,7 +21,8 @@ ENGINE_STUBS = dict(status=lambda self: None, outdated=lambda self: False,
                     write_matrix=lambda self, gains, out: None,
                     write_device=lambda self, block: None,
                     start=lambda self: (True, "stub"), stop=lambda self: None,
-                    enable=lambda self: None)       # a test must never enable a real unit
+                    enable=lambda self: None,       # a test must never enable a real unit
+                    disable=lambda self: None)      # nor disable one
 WINDOW_STUBS = dict(poll_hw=lambda self: None, poll_profile=lambda self: None,
                     poll_pw_clock=lambda self: None, ensure_engine=lambda self: None)
 
