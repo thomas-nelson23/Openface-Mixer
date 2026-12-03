@@ -365,8 +365,6 @@ def apply(st, dev, mode, address, args):
         cr = control_room.control_room(st)
         if key == "speaker_b" and not control_room.has_speaker_b(st):
             return IGNORED
-        if key in ("dim", "mono", "ext_in") and cr["main"] == control_room.NO_PAIR:
-            return IGNORED
         if cr[key] == on:
             return IGNORED
         cr[key] = on

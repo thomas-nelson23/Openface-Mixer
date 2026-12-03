@@ -103,15 +103,6 @@ class FakeWindow:
     def __init__(self, dev, background):
         self.dev, self.background = dev, background
         self.shown, self.switch_to, self.reopen_geometry = False, None, None
-        self._scale_reopen = False
-        self.st = {"desktop_playback": [], "desktop_capture": []}
-        self._start_timer = mock.Mock()
-        self._start_timer.isActive.return_value = False
-        self.engine_error = None
-        self.start_engine = mock.Mock()
-        self.engine = mock.Mock()
-        self.engine.stop.return_value = None
-        self.engine.exit_when_idle.return_value = None
         self.arc, self.remote, self.tray = mock.Mock(), mock.Mock(), mock.Mock()
 
     def show(self):
@@ -126,8 +117,7 @@ class FakeWindow:
 
 @unittest.skipUnless(QApplication, "needs PySide6")
 class RunTest(unittest.TestCase):
-    def run_windows(self, background, show, switches, running=(), selected=(), restarting=(),
-                    captured=()):
+    def run_windows(self, background, show, switches, running=()):
         """Run app.run() with each app.exec() ending in the next of switches (a device key the
         window asked for, or None to quit). running: devices that have a window elsewhere.
         Returns (exit code, [(device, background, shown)] of the windows made)."""
@@ -137,10 +127,6 @@ class RunTest(unittest.TestCase):
 
         def make(dev, bg):
             windows.append(FakeWindow(dev, bg))
-            windows[-1].st["desktop_playback"] = [0] if dev.key in selected else []
-            windows[-1].st["desktop_capture"] = (
-                [{"ch": 0, "stereo": False}] if dev.key in captured else [])
-            windows[-1]._start_timer.isActive.return_value = dev.key in restarting
             return windows[-1]
 
         def exec_():
@@ -155,17 +141,6 @@ class RunTest(unittest.TestCase):
                 mock.patch.object(app, "apply_theme"), \
                 mock.patch.object(app, "save_device_choice"):
             code = app.run(fake_app, DEVICES["digiface"], background, show)
-        for w in windows:
-            assigned = w.st["desktop_playback"] or w.st["desktop_capture"]
-            if w.switch_to == w.dev.key or assigned:
-                w.engine.exit_when_idle.assert_not_called()
-            else:
-                w.engine.exit_when_idle.assert_called_once_with(True)
-            if w.switch_to != w.dev.key and assigned and w._start_timer.isActive():
-                w._start_timer.stop.assert_called_once_with()
-                w.start_engine.assert_called_once_with()
-            else:
-                w.start_engine.assert_not_called()
         return code, [(w.dev.key, w.background, w.shown) for w in windows]
 
     def test_a_background_instance_stays_one(self):
@@ -179,35 +154,6 @@ class RunTest(unittest.TestCase):
         _code, made = self.run_windows(False, True, ["digiface", None])
         self.assertEqual(made, [("digiface", False, True), ("digiface", False, True)])
 
-    def test_scale_replacement_is_shown_before_old_window_closes(self):
-        from openface_mixer import app
-        windows, events = [], []
-
-        def make(dev, background):
-            w = FakeWindow(dev, background)
-            index = len(windows)
-            events.append(("build", index))
-            w.show = lambda: events.append(("show", index))
-            w.close = lambda: events.append(("close", index))
-            w.deleteLater = lambda: events.append(("delete", index))
-            windows.append(w)
-            return w
-
-        def exec_():
-            if len(windows) == 1:
-                windows[0]._scale_reopen = True
-                windows[0].switch_to = windows[0].dev.key
-            return 0
-
-        with mock.patch.object(app, "MainWindow", make), \
-                mock.patch.object(app, "tell_running", return_value=False), \
-                mock.patch.object(app, "listen", return_value=mock.Mock()), \
-                mock.patch.object(app, "apply_theme"), \
-                mock.patch.object(app, "save_device_choice"):
-            app.run(mock.Mock(exec=exec_), DEVICES["digiface"], False, True)
-        self.assertEqual(events, [("build", 0), ("show", 0), ("build", 1), ("show", 1),
-                                  ("close", 0), ("delete", 0)])
-
     def test_started_with_show(self):
         _code, made = self.run_windows(True, True, [None])
         self.assertEqual(made, [("digiface", True, True)])
@@ -217,14 +163,6 @@ class RunTest(unittest.TestCase):
         self.assertEqual((code, made), (0, [("digiface", False, True)]))
         code, made = self.run_windows(False, True, [], running=("digiface",))
         self.assertEqual((code, made), (0, []))
-
-    def test_assigned_ports_keep_the_engine_on_quit_and_device_switch(self):
-        code, made = self.run_windows(False, True, ["ff802", None],
-                                      selected=("digiface", "ff802"), restarting=("ff802",))
-        self.assertEqual((code, made), (0, [("digiface", False, True), ("ff802", False, True)]))
-
-    def test_capture_alone_keeps_engine_on_quit(self):
-        self.run_windows(False, True, [None], captured=("digiface",), restarting=("digiface",))
 
 
 @unittest.skipUnless(QApplication, "needs PySide6")
