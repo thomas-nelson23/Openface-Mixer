@@ -27,12 +27,13 @@ def mode(value):
 
 
 def wanted(mode_value, background):
-    """Whether the icon is shown: always, never, or only for a mixer started without a window."""
+    """Whether the icon is shown: always, never, or only for a mixer started without a window
+    (--background, Start at login)."""
     m = mode(mode_value)
     return m == "always" or (m == "background" and bool(background))
 
 
-def menu(window_shown, dim, main_muted, slot_names, active_slot, main_available=True):
+def menu(window_shown, dim, main_muted, slot_names, active_slot):
     """The menu, top to bottom. slot_names: a name, or None for an empty slot, per preset slot;
     only the filled ones are listed, the lit one ticked."""
     presets = tuple(Item("radio", ("recall", i), f"{i + 1}  {name}", checked=i == active_slot)
@@ -41,9 +42,8 @@ def menu(window_shown, dim, main_muted, slot_names, active_slot, main_available=
         Item("action", ("hide", None) if window_shown else ("show", None),
              "Hide mixer" if window_shown else "Show mixer"),
         SEPARATOR,
-        Item("check", ("dim", None), "Dim", checked=bool(dim), enabled=main_available),
-        Item("check", ("mute-main", None), "Mute main out", checked=bool(main_muted),
-             enabled=main_available),
+        Item("check", ("dim", None), "Dim", checked=bool(dim)),
+        Item("check", ("mute-main", None), "Mute main out", checked=bool(main_muted)),
         Item("menu", None, "Presets", enabled=bool(presets), children=presets),
         SEPARATOR,
         Item("action", ("quit", None), f"Quit {APP_NAME}"),
