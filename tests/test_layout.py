@@ -11,7 +11,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
     from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QRect, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QComboBox, QPushButton, QWidget
+    from PySide6.QtWidgets import QApplication, QComboBox, QWidget
 except ImportError:
     QApplication = None
 
@@ -35,8 +35,10 @@ class SettingsWindowTest(WindowCase):
 
     def test_first_open_maps_settings_at_full_width(self):
         from openface_mixer.settings_panel import Sidebar
+        from openface_mixer.theme import Section
         panel = QWidget()
-        panel.keys_btn = QPushButton(panel)
+        panel.keys_box = Section("KEYBOARD SHORTCUTS", folded=True)
+        panel.keys_box.setParent(panel)
         panel.keys_list = QWidget(panel)
         sidebar = Sidebar(panel, self.w)
         sidebar._slide.setDuration(160)
