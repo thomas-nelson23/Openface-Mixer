@@ -29,12 +29,17 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   refused. Save and Load default to `~/.config/openface-mixer/userws`. Solo, the network
   remote's settings, and Desktop Audio selection/names are local settings rather than workspace
   contents.
-- **UI scale:** the settings panel scales the whole window from 80% to 200%, on top of the
-  desktop's display scale. The window is laid out larger or smaller (not rasterised and
-  stretched), so it stays sharp at every scale, and the change applies right away. The Settings
-  panel is a frameless slide-out flush with the mixer (it opens at full width the first time,
-  follows the mixer and stays aligned after a scale change). Double-click its header to make it
-  a separate, display-height window; double-click again to dock it.
+- **Settings window:** the gear (Ctrl+,) opens the settings in a window of their own, wider
+  than tall, with tabs down the left: *Interface*, *Control Room*, *Desktop Audio*, *View*,
+  *Remote Control*, *Mix Files* and *About*. The interface picker stays above the tabs and a
+  strip along the bottom shows the hardware mixer, engine and Desktop Audio state whichever tab
+  is open. The window opens over the mixer, stays where you put it and reopens on the tab you
+  left.
+
+  ![The settings window: tabs down the left, the Interface tab open](docs/screenshots/settings.png)
+- **UI scale:** *UI scale* on the View tab scales the whole window from 80% to 200%, on top of
+  the desktop's display scale. The window is laid out larger or smaller (not rasterised and
+  stretched), so it stays sharp at every scale, and the change applies right away.
 - **Fader groups:** 4 groups that move together relatively. Hold Shift to move one fader alone.
 - **Mute and solo groups like TotalMix:** 4 of each, switched with **MUTE 1–4** and **SOLO 1–4**
   at the end of the Hardware Inputs title. A mute group mutes its channels in the submix they
@@ -51,7 +56,7 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - **Channel names, colours and icons like TotalMix:** right-click a strip → *Rename…* to give
   it your own name, *Color* to pick a colour for its name tag, and *Icon* for one of some fifty
   instrument, studio and device icons on the tag (all saved per device). *Custom channel
-  names* in the Display section of the settings switches between your names and the standard
+  names* on the View tab of the settings switches between your names and the standard
   ones.
 - **Fold a row:** click the title of the Hardware Inputs, Playback or Hardware Outputs row to
   fold it to a slim strip of channel names over their meters; the other rows take the height.
@@ -60,13 +65,13 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 - **Hide unused channels:** *Show* in the Display box hides whole channel groups (ADAT 1–4,
   AES, S/PDIF, Analog, Phones, as the interface has them) from the mixer and matrix. Hidden
   channels keep their routing; hiding one switches its solo off.
-- **Layouts:** eight *Layouts* slots in the Display section store the view: hidden channel
+- **Layouts:** eight *Layouts* slots on the settings' View tab store the view: hidden channel
   groups and strips, folded rows and *Custom channel names*. Click *Store*, then a slot, to save
   the view under a name; click a filled slot to bring it back. A layout never changes the mix
   (a strip it hides has its solo switched off). Layouts are saved per device.
 - **Meters like TotalMix:** the bright bar is the RMS level and the dimmer bar above it the
   peak, on interfaces that report RMS (Digiface, USB Firefaces, and HDSPe inputs and
-  playback; the FireWire Firefaces show peak only). In the Display section, *Show RMS level*
+  playback; the FireWire Firefaces show peak only). On the View tab, *Show RMS level*
   switches the RMS bar off, *Peak hold* sets how long the peak line stays, and on the HDSPe
   cards *Clip after* sets how many full-scale samples in a row light the clip light. These are
   kept for this computer, for all devices.
@@ -328,7 +333,7 @@ This first prototype has not been validated against physical Mackie hardware or 
 
 Openface Mixer can be controlled over the network by anything that speaks TotalMix FX's
 **Global OSC** (TotalMix FX 2.1 and later): a Q-SYS or Crestron plugin, Bitfocus Companion, a
-Stream Deck, TouchOSC. Tick **Allow OSC control** in the **Network remote** section of the settings sidebar and
+Stream Deck, TouchOSC. Tick **Allow OSC control** on the **Remote Control** tab of the settings and
 point the controller at this computer's IP address and the UDP port shown there (7001, the
 TotalMix default). Replies go back to the address and port each controller sends from; a
 controller that listens on a port of its own (TouchOSC, or anything set up for TotalMix's "Port

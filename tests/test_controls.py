@@ -99,6 +99,7 @@ class WindowCase(unittest.TestCase):
         cls.addClassCleanup(cls.close_window)
         cls.w.resize(1280, 720)
         cls.w.show()
+        cls.w.settings_btn.setChecked(True)     # the settings window: many tests reach into it
         cls.w.activateWindow()
         cls.settle()
 

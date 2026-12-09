@@ -1,28 +1,31 @@
-"""Right-hand panel: device choice, the device's clock/port settings, card profile and hardware
-mixer status."""
+"""The settings window: a landscape window with tabs down its left side (Interface, Control
+Room, Desktop Audio, View, Remote Control, Mix Files, About) and a status strip along the
+bottom. The sections are built as boxes and placed on the tabs' pages by title (PLACE)."""
 import html
 import threading
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
-    QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import hdspe, sinks, theme, updater
-from .config import PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_update_prefs, save_ui
+from .config import (
+    PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_ui, load_update_prefs, save_ui,
+)
 from .devices import DEVICES, UFX_INPUT_DEVICES, connected, group_title
 from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
 )
 from .model import CONTROL_ROOM_VIEW, N_SLOTS
-from .theme import SANS, Section, caption_html, font, key_label, px
+from .theme import SANS, Section, font, key_label, px
 
 # Every keyboard shortcut, by where it works: (where, ((keys, what they do), ...)). The list at
-# the bottom of the sidebar shows them, and README.md has the same list under "Keyboard
+# the About tab shows them, and README.md has the same list under "Keyboard
 # shortcuts" (tests/test_layout.py holds the two together). The Effects groups are for devices
 # with TotalMix FX.
 SHORTCUTS = (
@@ -63,6 +66,126 @@ SHORTCUTS = (
         ("Enter", "Type a value"),
     )),
 )
+
+# The tabs, top to bottom: (key, title, what the page is about, icon). The icons are 16 px line
+# drawings in the look of the channel icons.
+TABS = (
+    ("interface", "Interface", "",
+     '<rect x="2" y="5" width="12" height="6" rx="1.5"/><path d="M5 8h.01M8 8h.01M11 8h.01"/>'),
+    ("control", "Control Room", "Speakers, headphones and talkback",
+     '<path d="M3 10V8a5 5 0 0 1 10 0v2"/><rect x="2" y="10" width="3" height="4" rx="1"/>'
+     '<rect x="11" y="10" width="3" height="4" rx="1"/>'),
+    ("desktop", "Desktop Audio", "Playback and recording devices the desktop sees",
+     '<rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M6 14h4M8 11v3"/>'),
+    ("view", "View", "What the mixer window shows",
+     '<path d="M4 3v10M8 3v10M12 3v10"/><path d="M2.5 6h3M6.5 10h3M10.5 5h3"/>'),
+    ("remote", "Remote Control", "Controllers on the network and on MIDI",
+     '<path d="M3 7a7 7 0 0 1 10 0M5 9.5a4 4 0 0 1 6 0"/><path d="M8 12.5h.01"/>'),
+    ("files", "Mix Files", "Back up, move or start over",
+     '<path d="M2 5V3.5h4l1.5 1.5H14v7.5H2z"/>'),
+    ("about", "About", "Updates and keyboard shortcuts",
+     '<circle cx="8" cy="8" r="6"/><path d="M8 7.5V11M8 5h.01"/>'),
+)
+# Where each section goes, by its title: (tab, column). A section that is not listed (a new one
+# of a device family, say) goes to the Interface tab's second column.
+PLACE = {
+    "GLOBAL": ("interface", 0), "STATUS": ("interface", 0), "CLOCK": ("interface", 0),
+    "OPTICAL PORTS": ("interface", 1), "INPUT STATUS": ("interface", 1),
+    "LEVELS": ("interface", 1), "OPTIONS": ("interface", 1),
+    "CONTROL ROOM": ("control", 0),
+    "DESKTOP AUDIO": ("desktop", 0),
+    "CHANNELS": ("view", 0), "METERS": ("view", 1), "WINDOW": ("view", 1),
+    "NETWORK REMOTE": ("remote", 0), "MACKIE CONTROL": ("remote", 1),
+    "MIX": ("files", 0),
+    "UPDATES": ("about", 0), "KEYBOARD SHORTCUTS": ("about", 1),
+}
+WIDE_TABS = ("control", "desktop")      # one section across the page; the others are columns
+
+
+def tab_icon(svg, size):
+    """A tab's icon: soft while the tab is not chosen, cyan while it is. None without QtSvg."""
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+    except ImportError:
+        return None
+    icon = QIcon()
+    for state, color in ((QIcon.Off, theme.SOFT), (QIcon.On, theme.CYAN)):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        QSvgRenderer((
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" '
+            f'stroke="{color.name()}" stroke-width="1.5" stroke-linecap="round" '
+            f'stroke-linejoin="round">{svg}</svg>').encode()).render(painter)
+        painter.end()
+        icon.addPixmap(pm, QIcon.Normal, state)
+    return icon
+
+
+class Page(QScrollArea):
+    """One tab's page: its title, a line on what it is about, and the sections in columns. It
+    scrolls when the window is too short for it."""
+
+    def __init__(self, key, title, about):
+        super().__init__()
+        self.key = key
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(px(12), px(16), px(12), px(12))
+        lay.setSpacing(px(2))
+        head = QLabel(title)
+        head.setObjectName("pagetitle")
+        head.setContentsMargins(px(14), 0, 0, 0)
+        lay.addWidget(head)
+        self.about = QLabel(about)
+        self.about.setObjectName("hint")
+        self.about.setContentsMargins(px(14), 0, 0, px(8))
+        lay.addWidget(self.about)
+        self.columns = QHBoxLayout()
+        self.columns.setSpacing(px(6))
+        lay.addLayout(self.columns, 1)
+        self._cols = []
+        self.setWidget(body)
+
+    def column(self, n):
+        while len(self._cols) <= n:
+            holder = QWidget()      # ignores its sections' widths, so the columns are equal
+            holder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            holder.setMinimumWidth(px(240))
+            col = QVBoxLayout(holder)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(0)
+            col.addStretch()
+            self._cols.append(col)
+            self.columns.addWidget(holder, 1)
+        return self._cols[n]
+
+    def add(self, section, n):
+        col = self.column(n)
+        col.insertWidget(col.count() - 1, section)     # above the column's stretch
+
+    def finish(self):
+        """A page with one column of narrow rows keeps it at a readable width."""
+        if len(self._cols) == 1 and self.key not in WIDE_TABS:
+            self.columns.addStretch(1)
+
+
+class _Placer:
+    """What the section builders add their boxes to: each goes to its tab (PLACE)."""
+
+    def __init__(self, panel):
+        self.panel = panel
+
+    def addWidget(self, section, *_args):
+        self.panel.place(section)
+
+    def addStretch(self):
+        pass
+
 
 UDEV_RULES = {"digiface": "70-rme-digiface.rules", "ff802": "70-rme-fireface.rules",
               "ff800": "70-rme-fireface.rules", "ff400": "70-rme-fireface.rules"}
@@ -506,151 +629,62 @@ class SyncLight(QLabel):
                         "Current source unknown")
 
 
-class SidebarHead(QWidget):
-    """The Settings window's own title row: a double click fills the display's height."""
-    double_clicked = Signal()
-
-    def mouseDoubleClickEvent(self, e):
-        self.double_clicked.emit()
-
-
-class Sidebar(QFrame):
-    """The settings panel beside the mixer. Docked, it is a frameless slide-out flush with the
-    mixer's window; a double click on its header makes it a separate window of the display's
-    height, and another docks it again."""
+class SettingsWindow(QFrame):
+    """The settings window: a window of its own above the mixer, wider than tall. It opens over
+    the middle of the mixer the first time and stays where it is put after that."""
     closed = Signal()
-    WIDTH = 268
-    SLIDE_MS = 160
+    WIDTH, HEIGHT = 900, 600
+    MIN_WIDTH, MIN_HEIGHT = 720, 420
 
     def __init__(self, panel, parent=None):
-        super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint)
-        self.setObjectName("sidebar")
+        super().__init__(parent, Qt.Tool)
+        self.setObjectName("sidebar")       # the name the stylesheet's settings rules go by
         self.setWindowTitle("Settings")
-        self.full_width = px(self.WIDTH) + px(8)     # room for the scroll bar
-        self.setMaximumWidth(self.full_width)
-        self.setMinimumWidth(0)
-        self.resize(self.full_width, self.height())
-        self._docked = True
-        self._shown_once = False   # map at full width before allowing slide animations
-        self._slide = QPropertyAnimation(self, b"geometry", self)
-        self._slide.setDuration(self.SLIDE_MS)
-        self._slide.setEasingCurve(QEasingCurve.OutCubic)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        head_bar = SidebarHead()
-        head_bar.double_clicked.connect(self.toggle_docked)
-        head = QHBoxLayout(head_bar)
-        head.setContentsMargins(px(14), px(12), px(8), px(10))
-        title = QLabel(caption_html("Settings", QColor("white")))
-        head.addWidget(title, 1)
-        close = QToolButton()
-        close.setText("×")
-        close.setObjectName("sidebarclose")
-        close.setCursor(Qt.PointingHandCursor)
-        close.setToolTip("Hide settings (Ctrl+,)")
-        close.clicked.connect(self.closed.emit)
-        head.addWidget(close)
-        lay.addWidget(head_bar)
-        # the panel scrolls instead of squashing its sections when the window is short
-        scroll = QScrollArea()
-        scroll.setWidget(panel)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        lay.addWidget(scroll, 1)
-        # the shortcut list opens at the very bottom: scroll down to it once it is laid out
-        panel.keys_box.fold_changed.connect(lambda folded: not folded and QTimer.singleShot(
-            0, lambda: scroll.ensureWidgetVisible(panel.keys_list, 0, px(8))))
-        self._open = True
+        lay.addWidget(panel)
+        self.panel = panel
+        self.setMinimumSize(px(self.MIN_WIDTH), px(self.MIN_HEIGHT))
+        self.resize(px(self.WIDTH), px(self.HEIGHT))
+        self._open = False
+        self._placed = False
 
     def is_open(self):
         return self._open
 
-    def is_docked(self):
-        return self._docked
-
     def set_open(self, on, animate=True):
+        """animate is accepted for the callers of the slide-out panel this replaced."""
         if on == self._open:
             return
         self._open = on
         if on and self.parentWidget().isVisible():
-            self.show_next_to_parent()
+            self.show_over_parent()
         else:
-            self._slide.stop()
             self.hide()
 
-    def _set_flags(self, flags):
-        self._slide.stop()
-        self.setWindowFlags(flags)
-        self.setMinimumWidth(0)
-        self.setMaximumWidth(self.full_width)
-
-    def toggle_docked(self):
-        if self._docked:
-            self.undock()
-        else:
-            self.show_next_to_parent(animate=False)
-
-    def undock(self):
-        """A separate window, as tall as the display, where it was."""
-        x = self.x()
-        self._docked = False
-        self._set_flags(Qt.Tool)
-        self.resize(self.full_width, self.height())
-        self.show()
-        screen = self.screen().availableGeometry()
-        self.move(x, screen.top())      # x() and y() are the frame's, so move(), not setGeometry()
-        frame_height = self.frameGeometry().height() - self.height()
-        if frame_height <= 0:
-            # The window manager may not have supplied this window's frame yet.
-            parent = self.parentWidget()
-            frame_height = max(0, parent.frameGeometry().height() - parent.height())
-        self.resize(self.full_width, max(1, screen.height() - frame_height))
-        extra = self.frameGeometry().height() - screen.height()     # the title bar and borders
-        if extra > 0:
-            self.resize(self.full_width, self.height() - extra)
-
-    def changeEvent(self, e):
-        super().changeEvent(e)
-        if e.type() == QEvent.WindowStateChange and self.isMaximized():
-            self.showNormal()       # a maximize fills the height only; the width stays
-            if self._docked:
-                self.undock()
-
-    def dock_rect(self):
-        """Where the docked window sits: beside the mixer's frame, as tall as it."""
+    def first_rect(self):
+        """Where the window opens the first time: its size, cut to the display's, centred on
+        the mixer and kept on the display."""
         parent = self.parentWidget()
         screen = parent.screen().availableGeometry()
         frame = parent.frameGeometry()
-        height = min(frame.height(), screen.height())
-        x = frame.right() + 1
-        if x + self.full_width > screen.right() + 1:
-            x = frame.left() - self.full_width
-        x = max(screen.left(), min(x, screen.right() + 1 - self.full_width))
-        y = max(screen.top(), min(frame.top(), screen.bottom() + 1 - height))
-        return QRect(x, y, self.full_width, height)
+        width = min(self.width(), screen.width())
+        height = min(self.height(), screen.height())
+        x = frame.center().x() - width // 2
+        y = frame.center().y() - height // 2
+        x = max(screen.left(), min(x, screen.right() + 1 - width))
+        y = max(screen.top(), min(y, screen.bottom() + 1 - height))
+        return x, y, width, height
 
-    def show_next_to_parent(self, animate=True):
-        rect = self.dock_rect()
-        animate = animate and self._shown_once
-        self._shown_once = True
-        if not self._docked or not self.windowFlags() & Qt.FramelessWindowHint:
-            self._docked = True
-            self._set_flags(Qt.Tool | Qt.FramelessWindowHint)
-            animate = False
-        self._slide.stop()
-        if animate and not self.isVisible():
-            on_left = rect.left() < self.parentWidget().frameGeometry().left()
-            edge = rect.right() + 1 if on_left else rect.left()     # grows out of the mixer's edge
-            self.setGeometry(QRect(edge, rect.y(), 0, rect.height()))
-            self.show()
-            self._slide.setStartValue(self.geometry())
-            self._slide.setEndValue(rect)
-            self._slide.start()
-        else:
-            self.setGeometry(rect)
-            self.show()
+    def show_over_parent(self):
+        if not self._placed:
+            self._placed = True
+            x, y, width, height = self.first_rect()
+            self.resize(width, height)
+            self.move(x, y)
+        self.show()
+        self.raise_()
 
     def closeEvent(self, event):
         self.closed.emit()
@@ -727,10 +761,7 @@ class SettingsPanel(QWidget):
         self.hw = hw
         self.dev = dev
         self.st = st
-        self.setFixedWidth(px(268))
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
+        lay = self._build_frame()
 
         box = Section("DEVICE", collapsible=False)
         bl = QVBoxLayout(box)
@@ -745,7 +776,7 @@ class SettingsPanel(QWidget):
         self.card_combo.activated.connect(self._card_chosen)
         self.card_combo.hide()
         bl.addWidget(self.card_combo)
-        lay.addWidget(box)
+        self.tab_column.insertWidget(0, box)
         self._card_name = None
         self._updating = False
 
@@ -811,7 +842,6 @@ class SettingsPanel(QWidget):
             self._build_digiface(lay)
         self._build_pw_clock(self.clock_grid)
         self._build_desktop_audio(lay)
-        self._control_room_at = lay.count()   # add_control_room() slots its section here
 
         self._build_ui_scale(lay, ui_scale)
         self._build_mix(lay)
@@ -822,7 +852,98 @@ class SettingsPanel(QWidget):
             f"All mixing happens in the {dev.name}'s own DSP, like TotalMix: input monitoring "
             "has no added latency and the mix keeps running with the computer idle or the "
             "engine stopped.")
-        lay.addStretch()
+        for page in self.pages.values():
+            page.finish()
+        self.pages["interface"].about.setText(dev.name.replace("RME ", ""))
+        saved = load_ui().get("settings_tab")
+        self.show_tab(saved if saved in self.pages else "interface")
+
+    def _build_frame(self):
+        """The window's frame: the tab column, the pages and the status strip. Returns what the
+        section builders add their boxes to."""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        tabs = QFrame()
+        tabs.setObjectName("settingstabs")
+        tabs.setFixedWidth(px(196))
+        self.tab_column = col = QVBoxLayout(tabs)
+        col.setContentsMargins(0, px(4), 0, px(10))
+        col.setSpacing(px(2))
+        self.stack = QStackedWidget()
+        self.pages, self.tab_buttons = {}, {}
+        self._tab_group = QButtonGroup(self)
+        buttons = QVBoxLayout()
+        buttons.setContentsMargins(px(8), 0, px(8), 0)
+        buttons.setSpacing(px(2))
+        for key, title, about, svg in TABS:
+            page = self.pages[key] = Page(key, title, about)
+            self.stack.addWidget(page)
+            b = self.tab_buttons[key] = QPushButton(title)
+            b.setObjectName("settingstab")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            icon = tab_icon(svg, px(16))
+            if icon is not None:
+                b.setIcon(icon)
+                b.setIconSize(QSize(px(16), px(16)))
+            b.clicked.connect(lambda _on=False, k=key: self._tab_clicked(k))
+            self._tab_group.addButton(b)
+            buttons.addWidget(b)
+        col.addLayout(buttons)
+        col.addStretch()
+        body.addWidget(tabs)
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
+        # the state of the engine and the hardware, whichever tab is open
+        strip = QFrame()
+        strip.setObjectName("settingsstrip")
+        sl = QHBoxLayout(strip)
+        sl.setContentsMargins(px(14), px(7), px(14), px(7))
+        sl.setSpacing(px(22))
+        self.strip_labels = {}
+        for key in ("Hardware mixer", "Engine", "Desktop Audio"):
+            label = self.strip_labels[key] = QLabel(f"{key} —")
+            sl.addWidget(label)
+        sl.addStretch()
+        outer.addWidget(strip)
+        return _Placer(self)
+
+    def place(self, section):
+        """Put a section on its tab's page (PLACE). Its heading does not fold there."""
+        tab, column = PLACE.get(section.title_text(), ("interface", 1))
+        section.set_foldable(False)
+        self.pages[tab].add(section, column)
+
+    def show_tab(self, key):
+        self.tab_buttons[key].setChecked(True)
+        self.stack.setCurrentWidget(self.pages[key])
+
+    def current_tab(self):
+        return self.stack.currentWidget().key
+
+    def _tab_clicked(self, key):
+        self.show_tab(key)
+        try:
+            save_ui(settings_tab=key)       # the window opens on the tab it was left on
+        except OSError:
+            pass
+
+    def reveal(self, widget):
+        """Open the tab that holds widget and scroll its page to it."""
+        for key, page in self.pages.items():
+            if page.isAncestorOf(widget):
+                self.show_tab(key)
+                page.ensureWidgetVisible(widget, 0, px(8))
+                return
+
+    def _show_strip(self):
+        for key, value in (("Hardware mixer", self.hw_label), ("Engine", self.eng_label),
+                           ("Desktop Audio", self.desktop_audio_label)):
+            self.strip_labels[key].setText(
+                f"<span style='color:{theme.DIM.name()}'>{key}</span>&nbsp;&nbsp;{value.text()}")
 
     def _build_desktop_audio(self, lay):
         box = Section("DESKTOP AUDIO")
@@ -855,6 +976,17 @@ class SettingsPanel(QWidget):
         controls.addWidget(self.desktop_audio_devices, 1, 0, 1, 2)
         controls.setColumnStretch(1, 1)
         grid.addWidget(content, 0, 0, Qt.AlignTop)
+        # the tab has room to say how: the list alone only answers a double or a right click
+        self.desktop_audio_manage_btn = QPushButton("Manage devices…")
+        self.desktop_audio_manage_btn.setToolTip("Add, edit, remove or disable Desktop Audio "
+                                                 "devices")
+        self.desktop_audio_manage_btn.clicked.connect(self._desktop_audio_manage)
+        grid.addWidget(self.desktop_audio_manage_btn, 1, 0, Qt.AlignLeft)
+        hint = QLabel("Each device appears in your sound settings under its name. Double-click "
+                      "one to edit it, right-click to switch it on or off.")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        grid.addWidget(hint, 2, 0)
         box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self._refresh_desktop_audio_button()
         lay.addWidget(box)
@@ -947,19 +1079,28 @@ class SettingsPanel(QWidget):
         self.desktop_audio_devices.setFixedHeight(
             height + 2 * self.desktop_audio_devices.frameWidth() if endpoints else 0)
 
-    def add_control_room(self, section):
-        """The main window's Control Room section, between the device sections and Display."""
-        self.layout().insertWidget(self._control_room_at, section)
+    def add_section(self, section):
+        """A section the main window builds (Control Room, Network Remote, Mackie Control)."""
+        self.place(section)
+        self.pages[PLACE[section.title_text()][0]].finish()
 
-    def add_before_updates(self, section):
-        """A section of the main window, just above Updates."""
-        self.layout().insertWidget(self.layout().indexOf(self._updates_box), section)
+    def add_window_row(self, label, control):
+        """A row of the View tab's Window section that another panel owns (the tray icon)."""
+        grid = self.window_grid
+        r = grid.rowCount()
+        grid.addWidget(label, r, 0)
+        grid.addWidget(control, r, 1)
 
     def _build_ui_scale(self, lay, scale):
         self._scale_at_start = scale
-        disp = Section("DISPLAY")
+        # View tab: which channels show, the meters, and the window itself
+        disp = Section("CHANNELS")
         dl = QGridLayout(disp)
-        dl.addWidget(key_label("UI scale"), 0, 0)
+        meters = Section("METERS")
+        ml = QGridLayout(meters)
+        window = Section("WINDOW")
+        self.window_grid = wl = QGridLayout(window)
+        wl.addWidget(key_label("UI scale"), 0, 0)
         self.scale_combo = ClickOnlyComboBox()
         for s in UI_SCALES:
             self.scale_combo.addItem(f"{s * 100:g}%", s)
@@ -967,7 +1108,9 @@ class SettingsPanel(QWidget):
             self.scale_combo.addItem(f"{scale * 100:g}%", scale)
         self.scale_combo.setCurrentIndex(self._scale_index(scale))
         self.scale_combo.activated.connect(self._scale_activated)
-        dl.addWidget(self.scale_combo, 0, 1)
+        wl.addWidget(self.scale_combo, 0, 1)
+        wl.setColumnStretch(1, 1)
+        ml.setColumnStretch(1, 1)
         self.scale_combo.setToolTip("Lays the whole window out larger or smaller, on top of the "
                                     "desktop's display scale. Applies right away.")
         self.names_box = QCheckBox("Custom channel names")
@@ -1023,18 +1166,20 @@ class SettingsPanel(QWidget):
             self.rms_box.setToolTip("Light each meter up to the average (RMS) level and dim it "
                                     "above, up to the peak.")
             self.rms_box.toggled.connect(lambda on: self._set_meters(meter_rms=on))
-            dl.addWidget(self.rms_box, row, 0, 1, 2)
+            ml.addWidget(self.rms_box, row, 0, 1, 2)
             row += 1
         self.hold_combo = self._meter_combo(
-            dl, row, "Peak hold", "How long the line above a meter stays at a peak", PEAK_HOLDS,
+            ml, row, "Peak hold", "How long the line above a meter stays at a peak", PEAK_HOLDS,
             prefs["peak_hold"], lambda v: f"{v:g} s", "peak_hold")
         self.over_combo = None      # a device that reports only a level: one sample clips
         if self.dev.meter_overs:
             self.over_combo = self._meter_combo(
-                dl, row + 1, "Clip after", "Full-scale samples in a row that light a meter's "
+                ml, row + 1, "Clip after", "Full-scale samples in a row that light a meter's "
                 "clip light", range(1, 11), prefs["over_samples"],
                 lambda v: "1 sample" if v == 1 else f"{v} samples", "over_samples")
         lay.addWidget(disp)
+        lay.addWidget(meters)
+        lay.addWidget(window)
 
     def _meter_combo(self, grid, row, label, tip, values, current, text, key):
         grid.addWidget(key_label(label), row, 0)
@@ -1177,9 +1322,8 @@ class SettingsPanel(QWidget):
         self._run_update_step("check")      # what this channel has
 
     def _build_shortcuts(self, lay):
-        """The keyboard shortcuts in one place. The list is long, so the section starts
-        folded."""
-        box = self.keys_box = Section("KEYBOARD SHORTCUTS", folded=True)
+        """The keyboard shortcuts in one place, beside Updates on the About tab."""
+        box = self.keys_box = Section("KEYBOARD SHORTCUTS")
         bl = QVBoxLayout(box)
         rows = ""
         for where, keys in SHORTCUTS:
@@ -1760,6 +1904,10 @@ class SettingsPanel(QWidget):
     def update_hw_mixer(self, status, engine_error=None):
         """status: Engine.status() dict, or None if the engine is not running (engine_error:
         why it could not be started)."""
+        self._update_hw_mixer(status, engine_error)
+        self._show_strip()
+
+    def _update_hw_mixer(self, status, engine_error):
         value, tip = desktop_audio_status(self.dev, self.st, status)
         self.desktop_audio_label.setText(value)
         self.desktop_audio_label.setToolTip(tip)

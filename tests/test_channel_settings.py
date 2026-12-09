@@ -464,7 +464,7 @@ class MuteSoloColorTest(WindowCase):
 
         strip, playback, output = (self.w.row_in.strips[0], self.w.row_play.strips[0],
                                    self.w.row_out.strips[0])
-        self.w.sidebar.set_open(True, animate=False)
+        self.w.settings_window.set_open(True, animate=False)
         self.settle()
 
         def has_color(button, color):
@@ -508,7 +508,7 @@ class MuteSoloColorTest(WindowCase):
         group_solo.click()
         self.w.choose_mute_group(strip, 0)
         self.w.choose_solo_group(strip, 0)
-        self.w.sidebar.set_open(False, animate=False)
+        self.w.settings_window.set_open(False, animate=False)
 
 
 @unittest.skipUnless(QApplication, "needs PySide6")
@@ -581,9 +581,9 @@ class CompactStripScaleTest(unittest.TestCase):
 class UFXEffectsMixin:
     def test_device_section_precedes_global_controls(self):
         settings = self.w.settings
-        layout = settings.layout()
-        self.assertIs(layout.itemAt(0).widget(), settings.device.parentWidget())
-        self.assertIs(layout.itemAt(1).widget(), settings.mutes_toggle.parentWidget())
+        self.assertIs(settings.tab_column.itemAt(0).widget(), settings.device.parentWidget())
+        first = settings.pages["interface"].column(0).itemAt(0).widget()
+        self.assertIs(first, settings.mutes_toggle.parentWidget())
 
     def test_compact_strips_fit_controls_and_edit_fx_level(self):
         from PySide6.QtCore import QPoint, Qt

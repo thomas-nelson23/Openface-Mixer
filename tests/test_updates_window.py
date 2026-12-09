@@ -243,10 +243,15 @@ class UpdatesWindowTest(WindowCase):
         self.update.assert_called_once_with(SOURCE[0], releases=False, branch="main")
 
     def test_the_wheel_scrolls_past_the_channel_and_leaves_it(self):
-        from PySide6.QtWidgets import QScrollArea
-        area = self.w.sidebar.findChild(QScrollArea)
-        area.ensureWidgetVisible(self.panel.channel)
+        window = self.w.settings_window
+        self.w.settings_btn.setChecked(True)
+        size = window.size()
+        self.addCleanup(window.resize, size)
+        window.resize(size.width(), window.minimumHeight())     # too short for the page
+        self.panel.reveal(self.panel.channel)
         self.settle()
+        area = self.panel.pages["about"]
+        area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
         at = area.verticalScrollBar().value()
         self.assertGreater(at, 0)
         self.panel.channel.setCurrentIndex(1)

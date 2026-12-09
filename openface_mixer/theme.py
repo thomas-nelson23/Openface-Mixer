@@ -145,6 +145,22 @@ class Section(QGroupBox):
     def collapsed(self):
         return self._collapsed
 
+    def set_foldable(self, on):
+        """Whether a click on the heading folds the section. The settings window's tabs keep
+        every section open: a tab is short enough to read at once."""
+        if not on:
+            self._collapsed = False
+            if self._applied:
+                self._applied = False
+                for w in self._hidden:
+                    w.show()
+                self._hidden = []
+                self.setMaximumHeight(QWIDGETSIZE_MAX)
+            self.unsetCursor()
+        self._foldable = bool(on) and bool(self._title)
+        self.setMouseTracking(self._foldable)
+        self.update()
+
     def set_collapsed(self, on):
         on = bool(on) and self._foldable
         if self._applied and on == self._collapsed:
@@ -370,7 +386,7 @@ def stylesheet():
         QComboBox QAbstractItemView {{ background:#040e16; border:1px solid {HAIR_STRONG};
                                       selection-background-color:rgba(42,212,255,0.15);
                                       selection-color:white; outline:0; padding:{p(4)}px; }}
-        QFrame#sidebar {{ background:#040c13; border-left:1px solid {HAIR_STRONG}; }}
+        QFrame#sidebar {{ background:{BG.name()}; }}
         QToolButton#sidebarclose {{ background:transparent; border:none; color:{d};
                                    font-size:{p(16)}px; padding:0; border-radius:{p(12)}px;
                                    min-width:{p(24)}px; min-height:{p(24)}px; }}
@@ -379,6 +395,20 @@ def stylesheet():
         QGroupBox {{ background:transparent; border:none; border-top:1px solid {HAIR};
                     border-radius:0; margin-top:0; padding-top:{p(28)}px; }}
         QGroupBox::title {{ height:0; }}
+        /* the settings window: tabs down the left, a status strip along the bottom */
+        QFrame#settingstabs {{ background:#040c13; border-right:1px solid {HAIR_STRONG}; }}
+        QPushButton#settingstab {{ background:transparent; border:none; border-radius:{p(6)}px;
+                                  padding:{p(7)}px {p(10)}px; text-align:left; color:{s};
+                                  font-size:{p(12)}px; }}
+        QPushButton#settingstab:hover {{ color:white; }}
+        QPushButton#settingstab:focus {{ border:1px solid rgba(42,212,255,0.8);
+                                        padding:{p(6)}px {p(9)}px; }}
+        QPushButton#settingstab:checked {{ background:rgba(42,212,255,0.12); color:white;
+                                          font-weight:500; }}
+        QPushButton#settingstab:checked:hover {{ background:rgba(42,212,255,0.18); }}
+        QFrame#settingsstrip {{ background:#03111b; border-top:1px solid {HAIR}; }}
+        QFrame#sidebar QFrame#settingsstrip QLabel {{ color:{s}; }}
+        QFrame#sidebar QLabel#pagetitle {{ color:white; font-size:{p(15)}px; font-weight:600; }}
         QFrame#sidebar QLabel {{ font-size:{p(11)}px; }}
         QFrame#sidebar QComboBox, QFrame#sidebar QCheckBox, QFrame#sidebar QPushButton,
         QFrame#sidebar QDoubleSpinBox {{ font-size:{p(11)}px; }}
