@@ -112,6 +112,71 @@ class DecodeTest(unittest.TestCase):
         self.assertFalse(any(lit[3:8]))                     # presets: none recalled
 
 
+    def test_every_action_has_a_name_once(self):
+        self.assertEqual(len(arc.ACTIONS), len(set(arc.ACTIONS)))
+        self.assertTrue(all(arc.ACTION_NAMES[a] for a in arc.ACTIONS))
+        # what TotalMix's keys can do is still there, by the same names ui.json has kept
+        for a in ("dim", "mono", "speaker_b", "talkback", "ext_in", "main", "phones",
+                  "phones2", *(f"snapshot:{n}" for n in range(1, 9))):
+            self.assertIn(a, arc.ACTIONS)
+        self.assertEqual(sorted(k for row in arc.KEY_ROWS for k in row),
+                         list(range(arc.N_KEYS)))
+        self.assertEqual(arc.assignment(["none", "mute_group:4", "layout:8", "mix_next"])[:4],
+                         ["none", "mute_group:4", "layout:8", "mix_next"])
+        self.assertEqual(arc.assignment(["mute_group:5", "layout:0"])[:2],
+                         arc.DEFAULT_KEYS[:2])
+
+    def test_lights_of_the_further_actions(self):
+        st = m.default_state()
+        for a in ("none", "recall", "snapshot_next", "mix_next", "layout:1", "show",
+                  "mute_main", "mute_group:1", "solo_group:1", "solo_off", "trim"):
+            self.assertFalse(arc.key_lit(st, a, None), a)
+        st["out"][cr.control_room(st)["main"]]["mute"] = True
+        st["mute_groups"][1]["on"] = True
+        st["solo"]["in"][0] = True
+        st["trim"] = True
+        self.assertTrue(arc.key_lit(st, "mute_main", None))
+        self.assertEqual([arc.key_lit(st, f"mute_group:{n}", None) for n in (1, 2)],
+                         [False, True])
+        self.assertEqual([arc.key_lit(st, f"solo_group:{n}", None, {2}) for n in (1, 2)],
+                         [False, True])
+        self.assertTrue(arc.key_lit(st, "solo_off", None))
+        self.assertTrue(arc.key_lit(st, "trim", None))
+
+    def test_a_key_switches_what_the_wheel_turns(self):
+        st = m.default_state()
+        c = cr.control_room(st)
+        c["phones"] = [4]
+        self.assertEqual([cr.cycle_encoder(st) for _ in range(3)], ["phones", "main", "phones"])
+        self.assertTrue(arc.key_lit(st, "encoder_cycle", None))
+        c["phones"] = [4, 5]
+        self.assertEqual([cr.cycle_encoder(st) for _ in range(3)], ["phones2", "main", "phones"])
+        self.assertEqual(cr.encoder_pair(st), 4)
+        c["phones"] = []
+        self.assertEqual(cr.cycle_encoder(st), "main")      # nothing else to turn
+        self.assertEqual(cr.cycle_encoder(st), "main")
+        self.assertFalse(arc.key_lit(st, "encoder_cycle", None))
+        # the selected submix's output, and back to Main Out from it
+        c["encoder"] = "submix"
+        st["selected"] = 7
+        self.assertEqual(cr.encoder_pair(st), 7)
+        self.assertTrue(arc.key_lit(st, "submix", None))
+        self.assertEqual(cr.step_volume(st, 2)[0], 7)
+        self.assertEqual(cr.cycle_encoder(st), "main")
+        c["encoder"] = "submix"
+        self.assertEqual(cr.load(st, 4)["encoder"], "submix")   # kept across a restart
+
+    def test_step_slot(self):
+        filled = [False, True, False, True, False]
+        self.assertIsNone(arc.step_slot([False] * 8, None, 1))
+        self.assertEqual(arc.step_slot(filled, None, 1), 1)
+        self.assertEqual(arc.step_slot(filled, None, -1), 3)
+        self.assertEqual(arc.step_slot(filled, 1, 1), 3)
+        self.assertEqual(arc.step_slot(filled, 3, 1), 1)
+        self.assertEqual(arc.step_slot(filled, 1, -1), 3)
+        self.assertEqual(arc.step_slot(filled, 2, -1), 1)   # from a slot since emptied
+
+
 class PortTest(unittest.TestCase):
     def port(self, fd):
         with mock.patch.object(arc.os, "open", return_value=fd):

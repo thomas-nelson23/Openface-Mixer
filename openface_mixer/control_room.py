@@ -11,6 +11,8 @@ from .model import (
 
 ENCODER_STEP_DB = 0.5     # per encoder click, like TotalMix's ARC volume steps
 ENCODER_TARGETS = ("main", "phones", "phones2")    # Main Out, the first and the second Phones
+# and the output pair of the submix being edited (an ARC key can choose it; not in the cycle)
+WHEEL_TARGETS = ENCODER_TARGETS + ("submix",)
 NO_PAIR = -1              # main_b when no Speaker B pair is assigned
 MAX_PHONES = 4            # as TotalMix
 # 2: the Speaker B pair is silent while Speaker B is off
@@ -34,7 +36,7 @@ def default_control_room(phones=N_PAIRS - 1):
         "talkback_dim_db": -20.0,  # other signals on the talkback outputs while talking
         "ext_in": False,
         "ext_src": 0,             # left channel of the hardware input pair for External Input
-        "encoder": "main",        # what the ARC encoder controls, one of ENCODER_TARGETS
+        "encoder": "main",        # what the ARC encoder controls, one of WHEEL_TARGETS
         "version": CR_VERSION,
     }
 
@@ -74,7 +76,7 @@ def load(st, phones):
         "talkback_src": lambda v: is_index(v, N_IN), "ext_src": lambda v: is_index(v, N_IN - 1),
         "talkback_dests": pairs, "dim_db": cut, "talkback_dim_db": cut,
         "recall_db": lambda v: is_num(v) and FADER_MIN_DB <= v <= FADER_MAX_DB,
-        "encoder": lambda v: v in ENCODER_TARGETS,
+        "encoder": lambda v: v in WHEEL_TARGETS,
     }
     if not isinstance(st.get("control_room"), dict):
         st["control_room"] = {}
@@ -118,8 +120,22 @@ def encoder_pair(st):
     """The output pair the ARC encoder turns: Main Out, or the first or second Phones pair
     (Main Out if there is none)."""
     cr = control_room(st)
+    if cr["encoder"] == "submix":
+        sel = st.get("selected")
+        return sel if isinstance(sel, int) and 0 <= sel < N_PAIRS else cr["main"]
     i = ENCODER_TARGETS.index(encoder_target(st, cr["encoder"])) - 1
     return cr["phones"][i] if 0 <= i < len(cr["phones"]) else cr["main"]
+
+
+def cycle_encoder(st):
+    """An ARC key that toggles what the encoder turns: Main Out, then each Phones pair there
+    is (up to two, as the Phones keys), then Main Out again. From the submix, Main Out.
+    Returns the new target."""
+    cr = control_room(st)
+    cycle = list(ENCODER_TARGETS[:1 + min(2, len(cr["phones"]))])
+    cur = encoder_target(st, cr["encoder"])
+    cr["encoder"] = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else "main"
+    return cr["encoder"]
 
 
 def step_volume(st, clicks):

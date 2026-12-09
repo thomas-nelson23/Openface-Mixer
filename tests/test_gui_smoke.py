@@ -173,12 +173,20 @@ def exercise(app, w, check):
             else:
                 box.activated.emit(0)
             w.update_meters()
-    w.control.arc_btn.click()                       # the ARC USB keys list
+    w.control.arc_btn.click()                       # the ARC USB keys window
     pump(app)
-    w.control.arc_combos[0].activated.emit(0)
-    w.arc_key(0, True)
-    w.control.arc_rows[-1].click()                  # Reset to default
-    w.control.arc_btn.click()
+    for action in [a for a in arc.ACTIONS if a != "show"]:     # every action on a key, pressed
+        box = w.control.arc_dialog.boxes[0]
+        box.setCurrentIndex(box.findData(action))
+        box.activated.emit(box.currentIndex())
+        w.arc_key(0, True)
+        w.arc_key(0, False)
+        pump(app)
+    for row in (w.row_in, w.row_play, w.row_out):   # a recalled layout may have folded one
+        if row.folded:
+            row.fold_btn.click()
+    w.control.arc_dialog.reset_btn.click()          # Reset to default
+    w.control.arc_dialog.close()
     pump(app)
     check(w.arc_keys == arc.DEFAULT_KEYS, "the ARC keys did not go back to the default")
     submix_tools(app, w, check)

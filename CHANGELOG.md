@@ -7,6 +7,7 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ### New
 
+- ARC USB: map any key to any action. **Keys…** in the Control Room box opens a window laid out like the ARC, with many more actions: Mute Main Out, Recall level, mute and solo groups, Clear solo, next/previous preset and submix, layouts, Trim, Show the window or Nothing. A key can also switch what the volume wheel turns (Main Out, Phones 1, Phones 2), or point the wheel at the selected submix's output. Press a key on the ARC to find it in the window.
 - *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
 
 ## 0.4.0 (2026-11-18)

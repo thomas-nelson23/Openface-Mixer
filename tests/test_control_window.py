@@ -203,16 +203,18 @@ class ControlRoomTest(WindowCase):
         from openface_mixer import arc, config
         panel, w = self.panel, self.w
         lights = []
-        self.addCleanup(panel._arc_assign, None)
+        panel.arc_btn.click()                           # the keys window
+        dialog = panel.arc_dialog
+        self.addCleanup(dialog.close)
+        self.addCleanup(dialog.reset)
+        self.assertTrue(dialog.isVisible())
 
         def assign(key, action):
-            combo = panel.arc_combos[key]
+            combo = dialog.boxes[key]
             combo.setCurrentIndex(combo.findData(action))
             combo.activated.emit(combo.currentIndex())
 
-        panel.arc_btn.click()
-        self.assertTrue(all(row.isVisible() for row in panel.arc_rows))
-        self.assertEqual([c.currentData() for c in panel.arc_combos], arc.DEFAULT_KEYS)
+        self.assertEqual([c.currentData() for c in dialog.boxes], arc.DEFAULT_KEYS)
         with mock.patch.object(w.arc, "set_leds", lights.append):
             assign(0, "dim")                                # Key 1: Dim instead of preset 1
             self.assertEqual(w.arc_keys[0], "dim")
@@ -222,11 +224,13 @@ class ControlRoomTest(WindowCase):
             w.arc_key(0, True)
             self.assertTrue(self.cr["dim"])
             self.assertTrue(lights[-1][0] and lights[-1][14])   # and the Dim key's own light
+            self.assertEqual(dialog.pressed_key(), 0)       # the window shows which key it was
             w.arc_key(0, True)
             self.assertFalse(self.cr["dim"] or lights[-1][0])
             # the Mono key takes the encoder back to Main Out, and stays lit while it has it
             assign(8, "main")
             w.arc_key(9, True)                              # Phones 1
+            self.assertEqual(dialog.pressed_key(), 9)
             self.assertEqual(self.cr["encoder"], "phones")
             self.assertEqual(lights[-1][8:10], [False, True])
             for _ in range(2):
@@ -242,15 +246,123 @@ class ControlRoomTest(WindowCase):
             self.assertTrue(lights[-1][14] and lights[-1][10])
             w.arc_key(14, True)
             self.assertEqual(self.cr["encoder"], "main")
+            # Mute Main Out, lit while Main Out is muted
+            assign(1, "mute_main")
+            w.arc_key(1, True)
+            self.assertTrue(self.st["out"][0]["mute"] and lights[-1][1])
+            w.arc_key(1, True)
+            self.assertFalse(self.st["out"][0]["mute"] or lights[-1][1])
+            # Nothing
+            assign(2, "none")
+            before = json.dumps(self.st, sort_keys=True)
+            w.arc_key(2, True)
+            self.assertEqual(json.dumps(self.st, sort_keys=True), before)
+            self.assertFalse(lights[-1][2])
             # back to the printed layout, for this computer
-            panel.arc_rows[-1].click()
+            dialog.reset_btn.click()
             self.assertEqual(w.arc_keys, arc.DEFAULT_KEYS)
-            self.assertEqual([c.currentData() for c in panel.arc_combos], arc.DEFAULT_KEYS)
+            self.assertEqual([c.currentData() for c in dialog.boxes], arc.DEFAULT_KEYS)
             self.assertEqual(json.loads(config.UI_FILE.read_text())["arc_keys"],
                              arc.DEFAULT_KEYS)
-        panel.arc_btn.click()
-        self.assertFalse(any(row.isVisible() for row in panel.arc_rows))
-        self.settle()                   # the settings laid out again without the list
+        dialog.close()
+        w.arc_key(0, True)                                  # closed: nothing is outlined
+        self.assertIsNone(dialog.pressed_key())
+
+    def test_arc_keys_for_groups_submixes_trim_and_solo(self):
+        from unittest import mock
+        w = self.w
+        lights = []
+        self.addCleanup(w.set_arc_keys, list(w.arc_keys))
+        keys = ["mute_group:1", "solo_group:1", "solo_off", "mix_next", "mix_prev", "trim",
+                "recall", "show"] + w.arc_keys[8:]
+        w.set_arc_keys(keys)
+        strip = next(s for s in w.row_in.strips)
+        with mock.patch.object(w.arc, "set_leds", lights.append):
+            # a mute group with one send in it
+            w.choose_mute_group(strip, 1)
+            w.arc_key(0, True)
+            self.assertTrue(self.st["mute_groups"][0]["on"] and lights[-1][0])
+            w.arc_key(0, True)
+            self.assertFalse(self.st["mute_groups"][0]["on"] or lights[-1][0])
+            # a solo group, and Clear solo, lit while anything is soloed
+            self.st["solo_groups"][strip.key] = 1
+            w.arc_key(1, True)
+            self.assertTrue(self.st["solo"]["in"][strip.channels[0]])
+            self.assertTrue(lights[-1][1] and lights[-1][2])
+            w.arc_key(2, True)
+            self.assertFalse(any(self.st["solo"]["in"]) or lights[-1][1] or lights[-1][2])
+            self.assertFalse(strip.solo.isChecked())
+            # next and previous submix, wrapping round
+            first = w.submix.currentIndex()
+            w.arc_key(3, True)
+            self.assertEqual(w.submix.currentIndex(), (first + 1) % w.submix.count())
+            self.assertEqual(self.st["selected"], w.submix.currentData())
+            w.arc_key(4, True)
+            w.arc_key(4, True)
+            self.assertEqual(w.submix.currentIndex(), (first - 1) % w.submix.count())
+            # Trim, as its button
+            trim = self.st["trim"]
+            w.arc_key(5, True)
+            self.assertEqual((self.st["trim"], w.trim_btn.isChecked()), (not trim, not trim))
+            w.arc_key(5, True)
+            self.assertEqual(self.st["trim"], trim)
+            # Recall: Main Out to the Recall level
+            self.cr["recall_db"] = -12.0
+            w.arc_key(6, True)
+            self.assertEqual(m.get_strip_db(self.st, m.strip_key("out", 0)), -12.0)
+            w.arc_key(7, True)                              # Show: no harm offscreen
+        self.st["solo_groups"].clear()
+
+    def test_an_arc_key_switches_what_the_wheel_turns(self):
+        from unittest import mock
+        w = self.w
+        self.addCleanup(w.set_arc_keys, list(w.arc_keys))
+        w.set_arc_keys(["encoder_cycle", "submix"] + w.arc_keys[2:])
+        self.cr["phones"] = [3, 16]
+        lights = []
+        with mock.patch.object(w.arc, "set_leds", lights.append):
+            seen = []
+            for _ in range(3):
+                w.arc_key(0, True)
+                seen.append(control_room.encoder_pair(self.st))
+            self.assertEqual(seen, [3, 16, 0])              # Phones 1, Phones 2, Main Out
+            self.assertFalse(lights[-1][0])
+            w.arc_key(0, True)
+            self.assertTrue(lights[-1][0])                  # lit while away from Main Out
+            # the selected submix's output: the wheel turns its master
+            w.select_out(w.submix.findData(5))
+            w.arc_key(1, True)
+            self.assertTrue(lights[-1][1])
+            key = m.strip_key("out", 5)
+            before = m.get_strip_db(self.st, key)
+            w.arc_encoder(-4)
+            self.assertEqual(m.get_strip_db(self.st, key), before - 2.0)
+            w.arc_key(0, True)                              # the toggle: back to Main Out
+            self.assertEqual(self.cr["encoder"], "main")
+
+    def test_arc_next_and_previous_preset(self):
+        from unittest import mock
+        w = self.w
+        self.addCleanup(w.set_arc_keys, list(w.arc_keys))
+        w.set_arc_keys(["snapshot_next", "snapshot_prev"] + w.arc_keys[2:])
+        filled = [None, {"name": "A", "mix": {}}, None, {"name": "B", "mix": {}}] + [None] * 4
+        with mock.patch.object(w.presets, "slots", filled), \
+                mock.patch.object(w, "recall_slot") as recall:
+            self.st["active_slot"] = None
+            w.arc_key(0, True)
+            recall.assert_called_with(1)
+            self.st["active_slot"] = 1
+            w.arc_key(0, True)
+            recall.assert_called_with(3)
+            self.st["active_slot"] = 3
+            w.arc_key(0, True)
+            recall.assert_called_with(1)                    # round to the first again
+            w.arc_key(1, True)
+            recall.assert_called_with(1)
+            self.st["active_slot"] = 1
+            w.arc_key(1, True)
+            recall.assert_called_with(3)
+        self.st["active_slot"] = None
 
 
 if __name__ == "__main__":

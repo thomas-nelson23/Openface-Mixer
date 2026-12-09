@@ -339,10 +339,21 @@ TotalMix layout printed on it:
   (in the order they were ticked) while its key is lit. With one Phones output both keys
   select it and both light up. Faders grouped with it follow, as with the mouse.
 
-Key LEDs follow the state. **Keys** beside the ARC's status in the Control Room box lists the
-keys: each can do any of these functions instead, and *Reset to default* brings back the printed
-layout. The choice is kept for this computer, not with the mix. The ARC needs no driver or
-setup; Openface Mixer must be running for it to work (its window can be hidden, see below).
+Key LEDs follow the state. **Keys…** beside the ARC's status in the Control Room box opens a
+window laid out like the ARC, where any key can do any of these instead:
+
+- Control room: Dim, Mono, Speaker B, Talkback, External In, Recall level, Mute Main Out.
+- Volume wheel: *switch target* (each press moves the wheel on, Main Out → Phones 1 →
+  Phones 2 → Main Out, and the key is lit while the wheel is away from Main Out), or one key
+  each for Main Out, Phones 1, Phones 2 or the selected submix's output.
+- Presets 1 to 8, next and previous preset; layouts 1 to 8.
+- Mute groups and solo groups 1 to 4, Clear solo (lit while anything is soloed).
+- Next and previous submix, Trim, Show the window, or Nothing.
+
+Press a key on the ARC while that window is open to find it there. *Reset to default* brings
+back the printed layout. The choice is kept for this computer, not with the mix. The ARC needs
+no driver or setup; Openface Mixer must be running for it to work (its window can be hidden,
+see below).
 
 ### Network remote (OSC)
 

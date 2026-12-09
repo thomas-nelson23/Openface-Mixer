@@ -1684,16 +1684,61 @@ class MainWindow(QMainWindow):
                     return
             self.push_matrix()
             return
-        if not pressed:
+        if pressed:
+            self.control.arc_key_pressed(key)     # the keys dialog shows which one it was
+        if not pressed or action == "none":
             return
-        if action.startswith("snapshot:"):
-            slot = int(action.split(":")[1]) - 1
+        kind, _, n = action.partition(":")
+        if kind == "snapshot" and n:
+            slot = int(n) - 1
             if self.presets.slots[slot]:
                 self.recall_slot(slot)
             return
-        if action in control_room.ENCODER_TARGETS:  # a lit Phones key again: back to Main Out
-            lit = action != "main" and arc.key_lit(self.st, action, None)
-            cr["encoder"] = "main" if lit else action
+        if action in ("snapshot_next", "snapshot_prev"):
+            slot = arc.step_slot(self.presets.slots, self.st.get("active_slot"),
+                                 1 if action == "snapshot_next" else -1)
+            if slot is not None:
+                self.recall_slot(slot)
+            return
+        if kind == "layout":
+            if self.st["layouts"][int(n) - 1]:
+                self.recall_layout(int(n) - 1)
+            return
+        if kind in ("mute_group", "solo_group"):
+            self.toggle_group(kind.split("_")[0], int(n))
+            return
+        if action == "solo_off":
+            for kind in ("in", "play"):
+                self.st["solo"][kind][:] = [False] * len(self.st["solo"][kind])
+            self.sync_strips()
+            self.push_matrix()
+            return
+        if action in ("mix_next", "mix_prev"):
+            count = self.submix.count()
+            if count:
+                step = 1 if action == "mix_next" else -1
+                self.select_out((self.submix.currentIndex() + step) % count)
+            return
+        if action == "trim":
+            self.trim_btn.toggle()
+            return
+        if action == "recall":
+            self.recall_main()
+            return
+        if action == "mute_main":
+            self.command("mute-main")
+            return
+        if action == "show":
+            self.show_window()
+            return
+        if action in control_room.WHEEL_TARGETS or action == "encoder_cycle":
+            if action == "encoder_cycle":
+                control_room.cycle_encoder(self.st)
+            else:                               # a lit Phones key again: back to Main Out
+                lit = action != "main" and arc.key_lit(self.st, action, None)
+                cr["encoder"] = "main" if lit else action
+            pair = control_room.encoder_pair(self.st)
+            self.notify(f"ARC wheel: {self.label('out', 2 * pair, True)}")
             self.update_arc_leds()
             self.schedule_save()
             return
@@ -1732,7 +1777,12 @@ class MainWindow(QMainWindow):
         slot = self.st.get("active_slot")
         if slot is not None and not self.presets.slots[slot]:
             slot = None                 # an empty slot's key stays dark, whatever the state says
-        self.arc.set_leds([arc.key_lit(self.st, a, slot) for a in self.arc_keys])
+        solo_groups = set()
+        for g in range(1, N_GROUPS + 1):
+            chans = self.solo_group_channels(g)
+            if chans and all(self.st["solo"][k][c] for k, c in chans):
+                solo_groups.add(g)
+        self.arc.set_leds([arc.key_lit(self.st, a, slot, solo_groups) for a in self.arc_keys])
 
     def set_arc_keys(self, keys):
         """What each ARC key does, from the Control Room section; kept for this computer."""
