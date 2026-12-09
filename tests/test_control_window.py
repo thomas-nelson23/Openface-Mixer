@@ -508,24 +508,37 @@ class ControlRoomTest(WindowCase):
         from openface_mixer import arc, config
         panel, w = self.panel, self.w
         lights = []
-        self.addCleanup(panel._arc_assign, None)
+        panel.arc_btn.click()                           # the keys window
+        dialog = panel.arc_dialog
+        self.addCleanup(dialog.close)
+        self.addCleanup(dialog.reset)
+        self.assertTrue(dialog.isVisible())
 
         def assign(key, action):
-            combo = panel.arc_combos[key]
-            combo.setCurrentIndex(combo.findData(action))
-            combo.activated.emit(combo.currentIndex())
+            """Click the key, its kind of action, then the action."""
+            dialog.buttons[key].click()
+            kind = next(i for i, (_h, group) in enumerate(dialog._groups)
+                        if any(a == action for a, _n in group))
+            dialog.kinds.setCurrentRow(kind)
+            item = dialog.options.item(dialog.shown_options().index(action))
+            dialog.options.itemClicked.emit(item)
 
-        w.settings.show_tab("control")
-        self.addCleanup(w.settings.show_tab, "interface")
-        panel.arc_btn.click()
-        self.assertTrue(all(row.isVisible() for row in panel.arc_rows))
-        self.assertEqual([c.currentData() for c in panel.arc_combos], arc.DEFAULT_KEYS)
+        self.assertEqual(dialog.keys, arc.DEFAULT_KEYS)
+        self.assertIn("Preset 1", dialog.buttons[0].text())
         with mock.patch.object(w.arc, "set_leds", lights.append):
             assign(0, "dim")                                # Key 1: Dim instead of preset 1
             self.assertEqual(w.arc_keys[0], "dim")
             self.assertEqual(json.loads(config.UI_FILE.read_text())["arc_keys"][:2],
                              ["dim", "snapshot:2"])
             self.assertFalse(lights[-1][0])
+            self.assertIn("Dim", dialog.buttons[0].text())
+            # while the window is open a key on the ARC only picks itself there
+            w.arc_key(14, True)
+            w.arc_key(14, False)
+            self.assertFalse(self.cr["dim"])
+            self.assertEqual((dialog.key, dialog.buttons[14].isChecked()), (14, True))
+            self.assertEqual(dialog.options.currentItem().data(Qt.UserRole), "dim")
+            dialog.close()
             w.arc_key(0, True)
             self.assertTrue(self.cr["dim"])
             self.assertTrue(lights[-1][0] and lights[-1][14])   # and the Dim key's own light
@@ -549,15 +562,155 @@ class ControlRoomTest(WindowCase):
             self.assertTrue(lights[-1][14] and lights[-1][10])
             w.arc_key(14, True)
             self.assertEqual(self.cr["encoder"], "main")
+            # Mute Main Out, lit while Main Out is muted
+            assign(1, "mute_main")
+            w.arc_key(1, True)
+            self.assertTrue(self.st["out"][0]["mute"] and lights[-1][1])
+            w.arc_key(1, True)
+            self.assertFalse(self.st["out"][0]["mute"] or lights[-1][1])
+            # Nothing
+            assign(2, "none")
+            before = json.dumps(self.st, sort_keys=True)
+            w.arc_key(2, True)
+            self.assertEqual(json.dumps(self.st, sort_keys=True), before)
+            self.assertFalse(lights[-1][2])
             # back to the printed layout, for this computer
-            panel.arc_rows[-1].click()
+            dialog.reset_btn.click()
             self.assertEqual(w.arc_keys, arc.DEFAULT_KEYS)
-            self.assertEqual([c.currentData() for c in panel.arc_combos], arc.DEFAULT_KEYS)
+            self.assertEqual(dialog.keys, arc.DEFAULT_KEYS)
             self.assertEqual(json.loads(config.UI_FILE.read_text())["arc_keys"],
                              arc.DEFAULT_KEYS)
+
+    def test_arc_keys_for_groups_submixes_trim_and_solo(self):
+        from unittest import mock
+        w = self.w
+        lights = []
+        self.addCleanup(w.set_arc_keys, list(w.arc_keys))
+        keys = ["mute_group:1", "solo_group:1", "solo_off", "mix_next", "mix_prev", "trim",
+                "recall", "show"] + w.arc_keys[8:]
+        w.set_arc_keys(keys)
+        strip = next(s for s in w.row_in.strips)
+        with mock.patch.object(w.arc, "set_leds", lights.append):
+            # a mute group with one send in it
+            w.choose_mute_group(strip, 1)
+            w.arc_key(0, True)
+            self.assertTrue(self.st["mute_groups"][0]["on"] and lights[-1][0])
+            w.arc_key(0, True)
+            self.assertFalse(self.st["mute_groups"][0]["on"] or lights[-1][0])
+            # a solo group, and Clear solo, lit while anything is soloed
+            self.st["solo_groups"][strip.key] = 1
+            w.arc_key(1, True)
+            self.assertTrue(self.st["solo"]["in"][strip.channels[0]])
+            self.assertTrue(lights[-1][1] and lights[-1][2])
+            w.arc_key(2, True)
+            self.assertFalse(any(self.st["solo"]["in"]) or lights[-1][1] or lights[-1][2])
+            self.assertFalse(strip.solo.isChecked())
+            # next and previous submix, wrapping round
+            first = w.submix.currentIndex()
+            w.arc_key(3, True)
+            self.assertEqual(w.submix.currentIndex(), (first + 1) % w.submix.count())
+            self.assertEqual(self.st["selected"], w.submix.currentData())
+            w.arc_key(4, True)
+            w.arc_key(4, True)
+            self.assertEqual(w.submix.currentIndex(), (first - 1) % w.submix.count())
+            # Trim, as its button
+            trim = self.st["trim"]
+            w.arc_key(5, True)
+            self.assertEqual((self.st["trim"], w.trim_btn.isChecked()), (not trim, not trim))
+            w.arc_key(5, True)
+            self.assertEqual(self.st["trim"], trim)
+            # Recall: Main Out to the Recall level
+            self.cr["recall_db"] = -12.0
+            w.arc_key(6, True)
+            self.assertEqual(m.get_strip_db(self.st, m.strip_key("out", 0)), -12.0)
+            w.arc_key(7, True)                              # Show: no harm offscreen
+        self.st["solo_groups"].clear()
+
+    def test_an_arc_key_points_the_wheel_at_any_fader(self):
+        from unittest import mock
+        from openface_mixer import arc
+        w, panel = self.w, self.panel
+        self.addCleanup(w.set_arc_keys, list(w.arc_keys))
+        self.addCleanup(self.st.update, selected=self.st["selected"], trim=self.st["trim"])
+        strip = w.row_in.strips[1]
+        play = w.row_play.strips[0]
         panel.arc_btn.click()
-        self.assertFalse(any(row.isVisible() for row in panel.arc_rows))
-        self.settle()                   # the settings laid out again without the list
+        dialog = panel.arc_dialog
+        self.addCleanup(dialog.close)
+        # the window lists every fader shown, by its name, under its kind
+        dialog.buttons[0].click()
+        kinds = [dialog.kinds.item(i).text() for i in range(dialog.kinds.count())]
+        for row, title in ((w.row_in, "Wheel: an input"), (w.row_play, "Wheel: a playback channel"),
+                           (w.row_out, "Wheel: an output")):
+            dialog.kinds.setCurrentRow(kinds.index(title))
+            self.assertEqual(dialog.shown_options(), [f"wheel:{s.key}" for s in row.strips])
+        dialog.kinds.setCurrentRow(kinds.index("Wheel: an input"))
+        dialog.options.itemClicked.emit(dialog.options.item(1))
+        self.assertEqual(w.arc_keys[0], f"wheel:{strip.key}")
+        self.assertIn(strip.name, dialog.buttons[0].text())
+        dialog.assign(1, f"wheel:{play.key}")
+        dialog.assign(2, "wheel:out:5")
+        dialog.close()
+        lights = []
+        w.select_out(w.submix.findData(0))
+        m.set_strip_db(self.st, strip.key, -20.0)
+        m.set_strip_db(self.st, "out:5", -6.0)
+        self.st["trim"] = False
+        with mock.patch.object(w.arc, "set_leds", lights.append):
+            main = m.get_strip_db(self.st, "out:0")
+            w.arc_key(0, True)                              # the wheel: that input's fader
+            self.assertEqual(lights[-1][:3], [True, False, False])
+            self.assertEqual(w.wheel_name(), strip.name)
+            w.arc_encoder(4)
+            self.assertEqual(m.get_strip_db(self.st, strip.key), -18.0)
+            self.assertEqual(strip.fader.db(), -18.0)    # and the fader on screen
+            self.assertEqual(m.get_strip_db(self.st, "out:0"), main)    # Main Out stays
+            self.assertEqual(self.st["selected"], 0)        # and so does the submix shown
+            w.arc_key(2, True)                              # an output's master
+            self.assertEqual(lights[-1][:3], [False, False, True])
+            w.arc_encoder(-2)
+            self.assertEqual(m.get_strip_db(self.st, "out:5"), -7.0)
+            w.arc_key(1, True)                              # a playback channel
+            before = m.get_strip_db(self.st, play.key)
+            w.arc_encoder(-2)
+            self.assertEqual(m.get_strip_db(self.st, play.key), before - 1.0)
+            w.arc_key(1, True)                              # the lit key again: Main Out
+            self.assertEqual(self.cr["encoder"], "main")
+            self.assertFalse(any(lights[-1][:3]))
+            w.arc_encoder(-2)
+            self.assertEqual(m.get_strip_db(self.st, "out:0"), main - 1.0)
+        # a fader this interface doesn't show stays on its key, and says so
+        far = f"wheel:in:{m.N_IN - 1}"
+        w.set_arc_keys([far] + w.arc_keys[1:])
+        panel.arc_btn.click()
+        dialog.buttons[0].click()
+        self.assertIn(far, dialog.shown_options())
+        self.assertIn("not shown", dialog.options.currentItem().text())
+        self.assertEqual(arc.assignment(w.arc_keys)[0], far)
+
+    def test_arc_next_and_previous_preset(self):
+        from unittest import mock
+        w = self.w
+        self.addCleanup(w.set_arc_keys, list(w.arc_keys))
+        w.set_arc_keys(["snapshot_next", "snapshot_prev"] + w.arc_keys[2:])
+        filled = [None, {"name": "A", "mix": {}}, None, {"name": "B", "mix": {}}] + [None] * 4
+        with mock.patch.object(w.presets, "slots", filled), \
+                mock.patch.object(w, "recall_slot") as recall:
+            self.st["active_slot"] = None
+            w.arc_key(0, True)
+            recall.assert_called_with(1)
+            self.st["active_slot"] = 1
+            w.arc_key(0, True)
+            recall.assert_called_with(3)
+            self.st["active_slot"] = 3
+            w.arc_key(0, True)
+            recall.assert_called_with(1)                    # round to the first again
+            w.arc_key(1, True)
+            recall.assert_called_with(1)
+            self.st["active_slot"] = 1
+            w.arc_key(1, True)
+            recall.assert_called_with(3)
+        self.st["active_slot"] = None
 
 
 class ControlRoomEffectsTest(WindowCase):

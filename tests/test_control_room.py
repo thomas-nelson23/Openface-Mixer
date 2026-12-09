@@ -90,10 +90,10 @@ class ControlRoomTest(unittest.TestCase):
         self.assertTrue(cr.toggle(st, "dim"))
         self.assertTrue(room["dim"])
         before = list(o["gain"] for o in st["out"])
-        self.assertEqual(cr.step_volume(st, 1), (cr.NO_PAIR, m.NEG_INF))
+        self.assertEqual(cr.step_volume(st, 1), (None, m.NEG_INF))
         self.assertEqual([o["gain"] for o in st["out"]], before)
         room.update(phones=[3], encoder="phones", talkback=True, talkback_src=7)
-        self.assertEqual(cr.step_volume(st, -2)[0], 3)
+        self.assertEqual(cr.step_volume(st, -2)[0], "out:3")
         g, _ = run(st)
         self.assertEqual(gain(g, 6, 7), 1.0)
 
@@ -171,9 +171,9 @@ class ControlRoomTest(unittest.TestCase):
 
     def test_encoder_steps_main_then_phones(self):
         st = m.default_state()
-        self.assertEqual(cr.step_volume(st, -4), (0, -2.0))
+        self.assertEqual(cr.step_volume(st, -4), ("out:0", -2.0))
         cr.control_room(st)["encoder"] = "phones"
-        self.assertEqual(cr.step_volume(st, 3), (m.N_PAIRS - 1, 1.5))
+        self.assertEqual(cr.step_volume(st, 3), (f"out:{m.N_PAIRS - 1}", 1.5))
         self.assertEqual(st["out"][0]["gain"], -2.0)
 
     def test_encoder_on_the_second_phones(self):
@@ -194,10 +194,10 @@ class ControlRoomTest(unittest.TestCase):
 
     def test_encoder_clamps(self):
         st = m.default_state()
-        self.assertEqual(cr.step_volume(st, 100), (0, m.FADER_MAX_DB))
-        self.assertEqual(cr.step_volume(st, -1000), (0, m.NEG_INF))
+        self.assertEqual(cr.step_volume(st, 100), ("out:0", m.FADER_MAX_DB))
+        self.assertEqual(cr.step_volume(st, -1000), ("out:0", m.NEG_INF))
         self.assertIsNone(st["out"][0]["gain"])
-        self.assertEqual(cr.step_volume(st, 2), (0, m.FADER_MIN_DB + 1.0))
+        self.assertEqual(cr.step_volume(st, 2), ("out:0", m.FADER_MIN_DB + 1.0))
 
 
 class LoadTest(unittest.TestCase):

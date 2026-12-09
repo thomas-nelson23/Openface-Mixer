@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import arc
+from .arc_keys_dialog import ArcKeysDialog
 from .control_room import MAX_PHONES, NO_PAIR, control_room, has_speaker_b
 from .model import FADER_MAX_DB, FADER_MIN_DB, NEG_INF, parse_db
 from .settings_panel import ClickOnlyComboBox
@@ -141,14 +142,6 @@ class Several(ClickOnlyComboBox):
         self.menu.popup(self.mapToGlobal(self.rect().bottomLeft()))
 
 
-class KeyBox(ClickOnlyComboBox):
-    """An ARC key's action. The wheel scrolls the settings past the fifteen of them and never
-    changes one."""
-
-    def wheelEvent(self, e):
-        e.ignore()
-
-
 class ControlRoomPanel(Section):
     """Switches, assignments and amounts. Emits changed() after editing st["control_room"],
     and recall() when Main Out should go to the Recall level. Below them the ARC USB: its
@@ -215,34 +208,16 @@ class ControlRoomPanel(Section):
         self.arc_label.setObjectName("hint")
         self.arc_label.setWordWrap(True)
         g.addWidget(self.arc_label, 0, 4, 1, 3)
-        self.arc_btn = QPushButton("Keys")
-        self.arc_btn.setCheckable(True)
+        # what each ARC key does: any key, any action, in a window of its own
+        self.arc_btn = QPushButton("Keys…")
         self.arc_btn.setToolTip("Choose what each ARC USB key does")
+        self.arc_btn.clicked.connect(self.show_arc_keys)
         g.addWidget(self.arc_btn, 0, 7)
-        self.arc_combos, self.arc_rows = [], []    # shown while Keys is lit
-        half = (arc.N_KEYS + 1) // 2
-        for i, name in enumerate(arc.KEY_NAMES):
-            c = KeyBox()
-            for action in arc.ACTIONS:
-                c.addItem(arc.ACTION_NAMES[action], action)
-            c.activated.connect(lambda _i, k=len(self.arc_combos): self._arc_assign(k))
-            label = key_label(name)
-            row, col = 1 + i % half, 4 + 2 * (i // half)
-            g.addWidget(label, row, col)
-            g.addWidget(c, row, col + 1)
-            self.arc_combos.append(c)
-            self.arc_rows += [label, c]
-        reset = QPushButton("Reset to default")
-        reset.setToolTip("The layout printed on the ARC USB")
-        reset.clicked.connect(lambda: self._arc_assign(None))
-        g.addWidget(reset, 1 + half, 4, 1, 4)
-        self.arc_rows.append(reset)
+        self.arc_dialog = None          # made when first opened
+        self.arc_faders = lambda: []    # the window's: [(row title, [(fader key, name)])]
+        self.arc_wheel = lambda: "Main Out"     # the window's: the fader the wheel turns
         for col in (1, 2, 5, 7):
             g.setColumnStretch(col, 1)
-        for w in self.arc_rows:
-            w.hide()
-        self.arc_btn.toggled.connect(lambda on: [w.setVisible(on) for w in self.arc_rows])
-        self._show_arc_keys()
 
     def set_channels(self, pairs, inputs, input_pairs):
         """pairs / inputs / input_pairs: lists of (label, index) for the combos."""
@@ -309,18 +284,39 @@ class ControlRoomPanel(Section):
     def set_arc_status(self, s):
         self.arc_label.setText(self.STATUS.get(s, s))
 
-    def _show_arc_keys(self):
-        for c, action in zip(self.arc_combos, self.arc_keys):
-            c.setCurrentIndex(c.findData(action))
+    def show_arc_keys(self):
+        if self.arc_dialog is None:
+            self.arc_dialog = ArcKeysDialog(self.arc_keys, self.window())
+            self.arc_dialog.keys_changed.connect(self._arc_assign)
+        self.arc_dialog.set_faders(self.arc_faders())
+        self.arc_dialog.set_wheel(self.arc_wheel())
+        self.arc_dialog.set_keys(self.arc_keys)
+        self.arc_dialog.show()
+        self.arc_dialog.raise_()
+        self.arc_dialog.activateWindow()
 
-    def _arc_assign(self, key):
-        """Key key takes the action chosen in its list; None puts every key back to its
-        default."""
-        if key is None:
-            self.arc_keys = list(arc.DEFAULT_KEYS)
-            self._show_arc_keys()
-        else:
-            self.arc_keys[key] = self.arc_combos[key].currentData()
+    def arc_key_pressed(self, key, pressed=True):
+        """A key went down or up on the ARC. True if the keys window is open and took it: it
+        picks the key there, and the key does nothing else meanwhile."""
+        if self.arc_dialog is None or not self.arc_dialog.isVisible():
+            return False
+        if pressed:
+            self.arc_dialog.select(key)
+        return True
+
+    def set_arc_wheel(self, name):
+        """The name of the fader the ARC's wheel turns now, for the keys window."""
+        if self.arc_dialog is not None:
+            self.arc_dialog.set_wheel(name)
+
+    def set_arc_keys(self, keys):
+        """The keys' actions were set elsewhere (or here): the keys window shows them."""
+        self.arc_keys = list(keys)
+        if self.arc_dialog is not None and self.arc_dialog.keys != self.arc_keys:
+            self.arc_dialog.set_keys(self.arc_keys)
+
+    def _arc_assign(self, keys):
+        self.arc_keys = list(keys)
         self.arc_keys_changed.emit(list(self.arc_keys))
 
     def _switch(self, key, on):

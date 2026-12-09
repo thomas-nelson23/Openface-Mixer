@@ -296,10 +296,26 @@ TotalMix layout printed on it:
   (in the order they were ticked) while its key is lit. With one Phones output both keys
   select it and both light up. Faders grouped with it follow, as with the mouse.
 
-Key LEDs follow the state. **Keys** beside the ARC's status in the Control Room box lists the
-keys: each can do any of these functions instead, and *Reset to default* brings back the printed
-layout. The choice is kept for this computer, not with the mix. The ARC needs no driver or
-setup; Openface Mixer must be running for it to work (its window can be hidden, see below).
+Key LEDs follow the state. **Keys…** beside the ARC's status on the Control Room tab of the settings opens a
+window that shows the ARC: its wheel with the fader it turns right now, and every key with what
+it does. Click a key there (or press it on the ARC), then pick what it does from the lists on
+the right. Any key can do any of these:
+
+- Control room: Dim, Mono, Speaker B, Talkback, External In, Recall level, Mute Main Out.
+- Wheel: point the wheel at **any fader**: an input, a playback channel or an output, chosen by
+  name, besides Main Out and the Phones. The key is lit while the wheel is on its fader, and
+  pressing it again puts the wheel back on Main Out. The wheel only moves that fader's level
+  (for an input or a playback channel, the level you see on its fader); it never changes
+  which submix is shown.
+- Presets 1 to 8, next and previous preset.
+- Mute groups and solo groups 1 to 4, Clear solo (lit while anything is soloed).
+- View: next and previous submix, Trim, layouts 1 to 8, Show the window.
+- Nothing.
+
+While that window is open the ARC's keys only pick a key in it, so nothing is recalled or
+switched by accident. *Reset all keys to default* brings back the printed layout. The choice is
+kept for this computer, not with the mix. The ARC needs no driver or setup; Openface Mixer must
+be running for it to work (its window can be hidden, see below).
 
 ### Mackie Control sharing (experimental)
 
