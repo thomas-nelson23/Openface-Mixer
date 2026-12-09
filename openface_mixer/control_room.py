@@ -6,11 +6,14 @@ st["control_room"] (not in MIX_KEYS, so presets don't recall them, as in TotalMi
 on top of the gain matrix and output masters that model.py computes, by apply().
 """
 from .model import (
-    FADER_MAX_DB, FADER_MIN_DB, N_IN, N_PAIRS, N_SRC, NEG_INF, db2lin, is_index, is_num,
+    FADER_MAX_DB, FADER_MIN_DB, N_IN, N_PAIRS, N_SRC, NEG_INF, db2lin, get_strip_db, is_index,
+    is_num, parse_key, set_strip_db, strip_key,
 )
 
 ENCODER_STEP_DB = 0.5     # per encoder click, like TotalMix's ARC volume steps
 ENCODER_TARGETS = ("main", "phones", "phones2")    # Main Out, the first and the second Phones
+# cr["encoder"] is one of those, or the key of any fader ("in:3", "play:0", "out:2"), which an
+# ARC key can point the encoder at
 NO_PAIR = -1              # main_b when no Speaker B pair is assigned
 MAX_PHONES = 4            # as TotalMix
 # 2: the Speaker B pair is silent while Speaker B is off
@@ -34,7 +37,7 @@ def default_control_room(phones=N_PAIRS - 1):
         "talkback_dim_db": -20.0,  # other signals on the talkback outputs while talking
         "ext_in": False,
         "ext_src": 0,             # left channel of the hardware input pair for External Input
-        "encoder": "main",        # what the ARC encoder controls, one of ENCODER_TARGETS
+        "encoder": "main",        # what the ARC encoder controls, see ENCODER_TARGETS
         "version": CR_VERSION,
     }
 
@@ -74,7 +77,7 @@ def load(st, phones):
         "talkback_src": lambda v: is_index(v, N_IN), "ext_src": lambda v: is_index(v, N_IN - 1),
         "talkback_dests": pairs, "dim_db": cut, "talkback_dim_db": cut,
         "recall_db": lambda v: is_num(v) and FADER_MIN_DB <= v <= FADER_MAX_DB,
-        "encoder": lambda v: v in ENCODER_TARGETS,
+        "encoder": is_wheel_target,
     }
     if not isinstance(st.get("control_room"), dict):
         st["control_room"] = {}
@@ -110,26 +113,70 @@ def toggle(st, key):
 
 def encoder_target(st, target):
     """The encoder target an ARC key stands for. With fewer than two Phones pairs the second
-    Phones key is another first one: either selects the one pair, and both light up."""
+    Phones key is another first one: either selects the one pair, and both light up. A fader's
+    key stands for its strip (see fader_key)."""
+    if target not in ENCODER_TARGETS:
+        return fader_key(st, target)
     return "phones" if target == "phones2" and len(control_room(st)["phones"]) < 2 else target
 
 
+def fader_key(st, key):
+    """The key of the strip that has the fader key ("in:3", "play:0", "out:2") names: of a
+    stereo pair's right channel, the pair's. None if key is no fader at all."""
+    try:
+        kind, c = parse_key(key)
+    except (AttributeError, ValueError):
+        return None
+    if kind == "out":
+        return key if 0 <= c < N_PAIRS else None
+    if kind not in ("in", "play") or not 0 <= c < (N_IN if kind == "in" else N_SRC - N_IN):
+        return None
+    return strip_key(kind, c - 1) if c % 2 and st["stereo"][kind][c // 2] else key
+
+
+def is_wheel_target(v):
+    """Whether v can be cr["encoder"]."""
+    if v in ENCODER_TARGETS:
+        return True
+    try:
+        kind, c = parse_key(v)
+    except (AttributeError, ValueError):
+        return False
+    return (kind == "out" and 0 <= c < N_PAIRS) or (kind == "in" and 0 <= c < N_IN) or (
+        kind == "play" and 0 <= c < N_SRC - N_IN)
+
+
 def encoder_pair(st):
-    """The output pair the ARC encoder turns: Main Out, or the first or second Phones pair
-    (Main Out if there is none)."""
+    """The output pair the ARC encoder turns while it is on Main Out or a Phones pair: Main
+    Out, or the first or second Phones pair (Main Out if there is none)."""
     cr = control_room(st)
+    if cr["encoder"] not in ENCODER_TARGETS:
+        return cr["main"]
     i = ENCODER_TARGETS.index(encoder_target(st, cr["encoder"])) - 1
     return cr["phones"][i] if 0 <= i < len(cr["phones"]) else cr["main"]
 
 
+def encoder_key(st):
+    """The key of the fader the ARC encoder turns: an output master (Main Out, a Phones pair),
+    or any fader a key pointed it at."""
+    cr = control_room(st)
+    if cr["encoder"] not in ENCODER_TARGETS:
+        key = fader_key(st, cr["encoder"])
+        if key is not None:
+            return key
+    return strip_key("out", encoder_pair(st))
+
+
 def step_volume(st, clicks):
-    """Turn the encoder by clicks (+ = up). Returns the pair changed and its new gain (dB)."""
-    pair = encoder_pair(st)
-    out = st["out"][pair]
-    cur = FADER_MIN_DB if out["gain"] is None or out["gain"] == NEG_INF else out["gain"]
+    """Turn the encoder by clicks (+ = up). Returns the key of the fader changed and its new
+    level (dB). An input's or a playback channel's fader is its level in the submix that is
+    selected, as on screen."""
+    key = encoder_key(st)
+    cur = get_strip_db(st, key)
+    cur = FADER_MIN_DB if cur == NEG_INF else cur
     new = min(FADER_MAX_DB, cur + clicks * ENCODER_STEP_DB)
-    out["gain"] = None if new <= FADER_MIN_DB else round(new, 2)
-    return pair, NEG_INF if out["gain"] is None else out["gain"]
+    set_strip_db(st, key, NEG_INF if new <= FADER_MIN_DB else new)
+    return key, get_strip_db(st, key)
 
 
 def apply(st, gains, out_gains, talkback=True, cue=None):

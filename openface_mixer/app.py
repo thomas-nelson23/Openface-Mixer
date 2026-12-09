@@ -162,6 +162,8 @@ class MainWindow(QMainWindow):
         self.control = ControlRoomPanel(self.st, self.arc_keys)
         self.control.changed.connect(self.push_matrix)
         self.control.arc_keys_changed.connect(self.set_arc_keys)
+        self.control.arc_faders = self.arc_faders
+        self.control.arc_wheel = self.wheel_name
         self.control.recall.connect(self.recall_main)
         self.settings.add_control_room(self.control)
         self.remote_panel = RemotePanel(self.st, dev)
@@ -1668,7 +1670,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ ARC USB
     def arc_key(self, key, pressed):
-        """An ARC key went down or up. Keys act on press; Talkback also on release."""
+        """An ARC key went down or up. Keys act on press; Talkback also on release. While the
+        keys window is open a key is only picked there, so that choosing what it does never
+        recalls a preset or opens the talkback mic."""
+        if self.control.arc_key_pressed(key, pressed):
+            return
         action = self.arc_keys[key]
         cr = control_room.control_room(self.st)
         if action == "talkback":
@@ -1684,27 +1690,82 @@ class MainWindow(QMainWindow):
                     return
             self.push_matrix()
             return
-        if not pressed:
+        if not pressed or action == "none":
             return
-        if action.startswith("snapshot:"):
-            slot = int(action.split(":")[1]) - 1
+        kind, _, n = action.partition(":")
+        if kind == "snapshot" and n:
+            slot = int(n) - 1
             if self.presets.slots[slot]:
                 self.recall_slot(slot)
             return
-        if action in control_room.ENCODER_TARGETS:  # a lit Phones key again: back to Main Out
+        if action in ("snapshot_next", "snapshot_prev"):
+            slot = arc.step_slot(self.presets.slots, self.st.get("active_slot"),
+                                 1 if action == "snapshot_next" else -1)
+            if slot is not None:
+                self.recall_slot(slot)
+            return
+        if kind == "layout":
+            if self.st["layouts"][int(n) - 1]:
+                self.recall_layout(int(n) - 1)
+            return
+        if kind in ("mute_group", "solo_group"):
+            self.toggle_group(kind.split("_")[0], int(n))
+            return
+        if action == "solo_off":
+            for kind in ("in", "play"):
+                self.st["solo"][kind][:] = [False] * len(self.st["solo"][kind])
+            self.sync_strips()
+            self.push_matrix()
+            return
+        if action in ("mix_next", "mix_prev"):
+            count = self.submix.count()
+            if count:
+                step = 1 if action == "mix_next" else -1
+                self.select_out((self.submix.currentIndex() + step) % count)
+            return
+        if action == "trim":
+            self.trim_btn.toggle()
+            return
+        if action == "recall":
+            self.recall_main()
+            return
+        if action == "mute_main":
+            self.command("mute-main")
+            return
+        if action == "show":
+            self.show_window()
+            return
+        fader = arc.wheel_fader(action)
+        if action in control_room.ENCODER_TARGETS or fader is not None:
+            # a lit key again (but Main Out's): the wheel is back on Main Out
             lit = action != "main" and arc.key_lit(self.st, action, None)
-            cr["encoder"] = "main" if lit else action
+            cr["encoder"] = "main" if lit else fader or action
+            self.notify(f"ARC wheel: {self.wheel_name()}")
+            self.control.set_arc_wheel(self.wheel_name())
             self.update_arc_leds()
             self.schedule_save()
             return
         control_room.toggle(self.st, action)
         self.push_matrix()
 
+    def wheel_name(self):
+        """The name of the fader the ARC encoder turns."""
+        kind, c = parse_key(control_room.encoder_key(self.st))
+        return self.label("out", 2 * c, True) if kind == "out" else self.key_name(f"{kind}:{c}")
+
+    def arc_faders(self):
+        """[(row title, [(fader key, name)])] of the faders shown, for the ARC keys window."""
+        return [(row.title, [(s.key, s.name) for s in row.strips])
+                for row in (self.row_in, self.row_play, self.row_out)]
+
     def arc_encoder(self, clicks):
-        """The encoder turns the Main Out (or Phones) master."""
-        key = strip_key("out", control_room.encoder_pair(self.st))
+        """The encoder turns Main Out, a Phones output, or the fader a key pointed it at: an
+        input's or a playback channel's is its level in the submix shown, as with the mouse."""
+        key = control_room.encoder_key(self.st)
         old = get_strip_db(self.st, key)
-        _pair, db = control_room.step_volume(self.st, clicks)
+        _key, db = control_room.step_volume(self.st, clicks)
+        if self.st["trim"]:
+            db = trim_sends(self.st, key, old, db)      # the other submixes follow, as on screen
         self.out_moved(key, old, db)
 
     def recall_main(self):
@@ -1716,7 +1777,7 @@ class MainWindow(QMainWindow):
         self.out_moved(key, old, cr["recall_db"])
 
     def out_moved(self, key, old, db):
-        """An output master was set without its fader: show it, and let its fader group follow
+        """A fader's level was set without the fader: show it, and let its fader group follow
         as when the fader is moved with the mouse, also where a strip is hidden."""
         for k, val in {key: db, **group_follow(self.st, key, old, db)}.items():
             if k in self.strips:
@@ -1732,11 +1793,17 @@ class MainWindow(QMainWindow):
         slot = self.st.get("active_slot")
         if slot is not None and not self.presets.slots[slot]:
             slot = None                 # an empty slot's key stays dark, whatever the state says
-        self.arc.set_leds([arc.key_lit(self.st, a, slot) for a in self.arc_keys])
+        solo_groups = set()
+        for g in range(1, N_GROUPS + 1):
+            chans = self.solo_group_channels(g)
+            if chans and all(self.st["solo"][k][c] for k, c in chans):
+                solo_groups.add(g)
+        self.arc.set_leds([arc.key_lit(self.st, a, slot, solo_groups) for a in self.arc_keys])
 
     def set_arc_keys(self, keys):
         """What each ARC key does, from the Control Room section; kept for this computer."""
         self.arc_keys = keys
+        self.control.set_arc_keys(keys)
         try:
             save_ui(arc_keys=keys)
         except OSError:

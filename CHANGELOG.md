@@ -7,6 +7,8 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ### New
 
+- ARC USB: map any key to any action. **Keys…** in the Control Room box opens a window that shows the ARC, its keys with what they do and the fader the wheel turns. Click a key or press it on the ARC, then pick its action. New actions: Mute Main Out, Recall level, mute and solo groups, Clear solo, next/previous preset and submix, layouts, Trim, Show the window, Nothing.
+- ARC USB: a key can point the volume wheel at any fader (an input, a playback channel or an output). The key is lit while the wheel is on it; press it again for Main Out.
 - *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
 
 ## 0.4.0 (2026-11-18)
