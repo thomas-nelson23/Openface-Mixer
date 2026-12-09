@@ -270,7 +270,9 @@ class RemotePanel(Section):
         self.levels.setChecked(r["levels"])
         self.levels.toggled.connect(self._edit)
         g.addWidget(self.levels, 5, 0, 1, 2)
-        g.addWidget(key_label("Tray icon"), 6, 0)
+        # the main window moves this row to the View tab's Window section
+        self.tray_label = key_label("Tray icon")
+        g.addWidget(self.tray_label, 6, 0)
         self.tray_mode = WideList()
         for value, text in tray.MODES:
             self.tray_mode.addItem(text, value)

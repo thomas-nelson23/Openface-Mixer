@@ -224,18 +224,20 @@ def save_ui(**changes):
 
 
 def load_window():
-    """(width, height, sidebar open) of the last window, so the app reopens as it was left.
-    Size is None when there is none saved."""
+    """(size, settings window open) of the last window, so the app reopens as it was left.
+    Size is None when there is none saved. The settings window starts closed until it has
+    been left open ("sidebar", the slide-out panel it replaced, is no longer read: that one
+    was open from the start)."""
     ui = load_ui()
     size = ui.get("window")
     if not (isinstance(size, list) and len(size) == 2 and all(isinstance(v, int) and v > 0
                                                               for v in size)):
         size = None
-    return size, ui.get("sidebar", True) is not False
+    return size, ui.get("settings_open") is True
 
 
-def save_window(width, height, sidebar):
-    save_ui(window=[int(width), int(height)], sidebar=bool(sidebar))
+def save_window(width, height, settings_open):
+    save_ui(window=[int(width), int(height)], settings_open=bool(settings_open))
 
 
 def load_update_prefs():

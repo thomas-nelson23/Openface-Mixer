@@ -10,7 +10,7 @@ from tests.test_controls import QApplication, WindowCase
 if QApplication:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QMenu, QScrollArea
+    from PySide6.QtWidgets import QMenu
 
 
 def menu_running(run):
@@ -428,14 +428,21 @@ class ControlRoomTest(WindowCase):
 
     def test_the_wheel_scrolls_the_settings_over_an_amount(self):
         spin = self.panel.amounts["dim_db"]
-        scroll = self.w.sidebar.findChild(QScrollArea)
-        scroll.ensureWidgetVisible(spin)
+        window = self.w.settings_window
+        self.w.settings_btn.setChecked(True)
+        size = window.size()
+        self.addCleanup(window.resize, size)
+        window.resize(size.width(), window.minimumHeight())     # too short for the page
+        self.w.settings.reveal(spin)
+        self.settle()
+        scroll = self.w.settings.pages["control"]
+        scroll.verticalScrollBar().setValue(0)
         at = scroll.verticalScrollBar().value()
         self.wheel(spin, 0, -120)
         self.assertEqual((spin.value(), self.cr["dim_db"]), (-20.0, -20.0))
         self.assertGreater(scroll.verticalScrollBar().value(), at)
         scroll.ensureWidgetVisible(spin)
-        self.w.sidebar.activateWindow()  # offscreen, an earlier test's menu may have taken it
+        self.w.settings_window.activateWindow()  # offscreen, an earlier test's menu may have taken it
         self.settle()
         QTest.mouseClick(spin, Qt.LeftButton)               # even clicked, the wheel never sets it
         self.assertTrue(spin.hasFocus())
@@ -508,6 +515,8 @@ class ControlRoomTest(WindowCase):
             combo.setCurrentIndex(combo.findData(action))
             combo.activated.emit(combo.currentIndex())
 
+        w.settings.show_tab("control")
+        self.addCleanup(w.settings.show_tab, "interface")
         panel.arc_btn.click()
         self.assertTrue(all(row.isVisible() for row in panel.arc_rows))
         self.assertEqual([c.currentData() for c in panel.arc_combos], arc.DEFAULT_KEYS)

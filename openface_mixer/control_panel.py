@@ -209,31 +209,36 @@ class ControlRoomPanel(Section):
                 w.valueChanged.connect(lambda v, k=key: self._set(k, round(v, 1)))
             w.setToolTip(self.TIPS.get(key, ""))
             g.addWidget(w, r, 1, 1, 2)
+        # the ARC USB beside the assignments: its status, and its keys in two columns
+        g.setColumnMinimumWidth(3, px(28))
         self.arc_label = QLabel(self.STATUS["absent"])
         self.arc_label.setObjectName("hint")
         self.arc_label.setWordWrap(True)
-        g.addWidget(self.arc_label, r + 1, 0, 1, 2)
-        # what each ARC key does, as TotalMix lets any key do any of its functions
+        g.addWidget(self.arc_label, 0, 4, 1, 3)
         self.arc_btn = QPushButton("Keys")
         self.arc_btn.setCheckable(True)
         self.arc_btn.setToolTip("Choose what each ARC USB key does")
-        g.addWidget(self.arc_btn, r + 1, 2)
+        g.addWidget(self.arc_btn, 0, 7)
         self.arc_combos, self.arc_rows = [], []    # shown while Keys is lit
-        for i, name in enumerate(arc.KEY_NAMES, start=r + 2):
+        half = (arc.N_KEYS + 1) // 2
+        for i, name in enumerate(arc.KEY_NAMES):
             c = KeyBox()
             for action in arc.ACTIONS:
                 c.addItem(arc.ACTION_NAMES[action], action)
             c.activated.connect(lambda _i, k=len(self.arc_combos): self._arc_assign(k))
             label = key_label(name)
-            g.addWidget(label, i, 0)
-            g.addWidget(c, i, 1, 1, 2)
+            row, col = 1 + i % half, 4 + 2 * (i // half)
+            g.addWidget(label, row, col)
+            g.addWidget(c, row, col + 1)
             self.arc_combos.append(c)
             self.arc_rows += [label, c]
         reset = QPushButton("Reset to default")
         reset.setToolTip("The layout printed on the ARC USB")
         reset.clicked.connect(lambda: self._arc_assign(None))
-        g.addWidget(reset, r + 2 + arc.N_KEYS, 0, 1, 3)
+        g.addWidget(reset, 1 + half, 4, 1, 4)
         self.arc_rows.append(reset)
+        for col in (1, 2, 5, 7):
+            g.setColumnStretch(col, 1)
         for w in self.arc_rows:
             w.hide()
         self.arc_btn.toggled.connect(lambda on: [w.setVisible(on) for w in self.arc_rows])

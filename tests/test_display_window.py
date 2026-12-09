@@ -24,7 +24,7 @@ class MeterCase(WindowCase):
 class MeterOptionsTest(MeterCase):
     def test_the_options_apply_at_once_and_are_kept_for_this_computer(self):
         panel = self.w.settings
-        self.assertTrue(panel.rms_box.isVisibleTo(panel))   # the Digiface reports RMS
+        self.assertFalse(panel.rms_box.isHidden())           # the Digiface reports RMS
         self.assertIsNone(panel.over_combo)                 # but counts no overs
         self.assertEqual((self.Meter.show_rms, self.Meter.hold_s, self.Meter.over_count),
                          (True, 1.5, 1))
@@ -86,6 +86,8 @@ class LayoutTest(WindowCase):
         self.assertEqual(box.text(), "Cntrl Rm")
         self.assertTrue(box.isChecked())
         self.assertFalse(w.control_mixer.isHidden())
+        self.w.settings.show_tab("view")                    # a page is laid out once shown
+        self.addCleanup(self.w.settings.show_tab, "interface")
         self.settle()
         self.assertGreaterEqual(box.width(), box.sizeHint().width())
         self.assertLess(box.mapTo(panel, box.rect().bottomRight()).x(), panel.width())
@@ -190,6 +192,8 @@ class FireWireControlRoomDisplayTest(WindowCase):
     def test_control_room_checkbox_fits_and_hides_the_section(self):
         box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
         self.addCleanup(box.setChecked, True)
+        self.w.settings.show_tab("view")                    # a page is laid out once shown
+        self.addCleanup(self.w.settings.show_tab, "interface")
         self.settle()
         self.assertGreaterEqual(box.width(), box.sizeHint().width())
         self.assertLess(box.mapTo(self.w.settings, box.rect().bottomRight()).x(),

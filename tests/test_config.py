@@ -372,15 +372,18 @@ class UiScaleTest(unittest.TestCase):
         self.assertEqual(config.load_ui_scale(), config.UI_SCALE_MIN)
 
     def test_window_kept_beside_scale(self):
-        self.assertEqual(config.load_window(), (None, True))
+        self.assertEqual(config.load_window(), (None, False))   # settings start closed
         config.save_ui_scale(1.25)
-        config.save_window(1400, 900, False)
-        self.assertEqual(config.load_window(), ([1400, 900], False))
+        config.save_window(1400, 900, True)
+        self.assertEqual(config.load_window(), ([1400, 900], True))
         self.assertEqual(config.load_ui_scale(), 1.25)
         config.save_ui_scale(1.5)
+        self.assertEqual(config.load_window(), ([1400, 900], True))
+        config.save_window(1400, 900, False)
         self.assertEqual(config.load_window(), ([1400, 900], False))
-        config.UI_FILE.write_text(json.dumps({"window": "big"}))
-        self.assertEqual(config.load_window(), (None, True))
+        # the slide-out panel's "sidebar" (open from the start) is not the window's
+        config.UI_FILE.write_text(json.dumps({"window": "big", "sidebar": True}))
+        self.assertEqual(config.load_window(), (None, False))
 
     def test_update_choices(self):
         self.assertEqual(config.load_update_prefs(), (True, "releases"))

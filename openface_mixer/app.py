@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QProcess, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QProcess, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut,
 )
@@ -47,7 +47,7 @@ from .presets import (
     load_channel_fx_presets, save_channel_fx_presets,
 )
 from .remote_link import LEVEL_MS, RemoteLink, RemotePanel, remote_settings
-from .settings_panel import RED, SettingsPanel, Sidebar, ask, hw_color, hw_words, light
+from .settings_panel import RED, SettingsPanel, SettingsWindow, ask, hw_color, hw_words, light
 from .theme import (
     ACCENT, CHANNEL_COLORS, CHANNEL_ICONS, GROUP_COLOR, KIND_COLOR, MUTE, PANEL, SOLO, WARN,
     apply_theme, compact_boxes, icon_pixmap, px,
@@ -190,15 +190,16 @@ class MainWindow(QMainWindow):
         self.control.changed.connect(self.push_matrix)
         self.control.arc_keys_changed.connect(self.set_arc_keys)
         self.control.recall.connect(self.recall_main)
-        self.settings.add_control_room(self.control)
+        self.settings.add_section(self.control)
         self._build_control_mixer()
         self.desktop_volume = DesktopVolume(self)
         self.desktop_volume.changed.connect(self._refresh_desktop_volumes)
         self.desktop_volume.error.connect(lambda text: self.notify(text, stay=True))
         self.remote_panel = RemotePanel(self.st, dev)
-        self.settings.add_before_updates(self.remote_panel)
+        self.settings.add_section(self.remote_panel)
+        self.settings.add_window_row(self.remote_panel.tray_label, self.remote_panel.tray_mode)
         self.mackie = MackiePanel(self.mackie_values, self.mackie_move, self)
-        self.settings.add_before_updates(self.mackie)
+        self.settings.add_section(self.mackie)
         self.remote = RemoteLink(self.remote_snapshot, self)
         self.remote.received.connect(self.remote_message)
         self.remote.status_changed.connect(
@@ -214,10 +215,9 @@ class MainWindow(QMainWindow):
         self.arc.status_changed.connect(self.arc_status)
         self._talkback_pressed = None     # (time, was it switched on by this press)
         root.addLayout(body, 1)
-        self.sidebar = Sidebar(self.settings, self)
-        self._initial_settings_rect = None  # pending window-manager placement
-        self.sidebar.closed.connect(lambda: self.settings_btn.setChecked(False))
-        self.settings_btn.toggled.connect(self.sidebar.set_open)
+        self.settings_window = SettingsWindow(self.settings, self)
+        self.settings_window.closed.connect(lambda: self.settings_btn.setChecked(False))
+        self.settings_btn.toggled.connect(self.settings_window.set_open)
         self.setCentralWidget(central)
         self.toast = QLabel(central)      # short feedback ("Saved … in slot 3"), see notify()
         self.toast.setObjectName("toast")
@@ -237,10 +237,9 @@ class MainWindow(QMainWindow):
         self.apply_remote_settings()    # also starts the polls a hidden window needs
         self.setMinimumHeight(px(640))   # the width's minimum comes from the layout
         # reopen as it was left: window size and the settings window
-        size, sidebar_open = load_window()
-        if not sidebar_open:
-            self.settings_btn.setChecked(False)
-            self.sidebar.set_open(False, animate=False)
+        size, settings_open = load_window()
+        if settings_open:
+            self.settings_btn.setChecked(True)
         width, height = size or (px(1600), px(960))
         self.fit_top_bar(width)          # sets the bar's compact minimum before the first resize
         self.resize(width, height)
@@ -340,7 +339,6 @@ class MainWindow(QMainWindow):
         self.settings_btn = QPushButton()
         self.settings_btn.setObjectName("gear")
         self.settings_btn.setCheckable(True)
-        self.settings_btn.setChecked(True)
         self.settings_btn.setCursor(Qt.PointingHandCursor)
         self.settings_btn.setIconSize(QSize(px(14), px(14)))
         self.show_update_waiting(False)
@@ -443,10 +441,8 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
-        if self.sidebar.is_open() and not self.sidebar.isVisible():
-            self.sidebar.show_next_to_parent()
-            self._initial_settings_rect = self.sidebar.geometry()
-            QTimer.singleShot(0, self, self._snap_settings_after_show)
+        if self.settings_window.is_open() and not self.settings_window.isVisible():
+            self.settings_window.show_over_parent()
         if not self._shown:
             self._shown = True
             self.engine.read_peaks()    # tells the engine to read the meters again, and
@@ -459,26 +455,9 @@ class MainWindow(QMainWindow):
             self._load_notice = None
         self.refresh_tray()
 
-    def _snap_settings_after_show(self):
-        if self.isVisible() and self.sidebar.is_open() and self.sidebar.isVisible():
-            self.sidebar.show_next_to_parent()
-            if self._initial_settings_rect is not None:
-                self._initial_settings_rect = self.sidebar.geometry()
-
-    def event(self, e):
-        handled = super().event(e)
-        if (e.type() == QEvent.WindowActivate and hasattr(self, "sidebar")
-                and self._initial_settings_rect is not None):
-            if (self.sidebar.isVisible() and self.sidebar.is_docked()
-                    and self.sidebar.geometry() == self._initial_settings_rect):
-                self.sidebar.setGeometry(self.sidebar.dock_rect())
-                self._initial_settings_rect = self.sidebar.geometry()
-        return handled
-
     def hideEvent(self, e):
         super().hideEvent(e)
-        self._initial_settings_rect = None
-        self.sidebar.hide()
+        self.settings_window.hide()
         self._shown = False
         self.pace_timers()
         self.refresh_tray()
@@ -516,19 +495,8 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.fit_top_bar(e.size().width())
-        if hasattr(self, "sidebar") and self.sidebar.isVisible() and self.sidebar.is_docked():
-            self.sidebar.setGeometry(self.sidebar.dock_rect())     # keeps flush with the mixer
         if hasattr(self, "control_mixer"):
             self._fit_control_mixer(e.size().width())
-
-    def moveEvent(self, e):
-        super().moveEvent(e)
-        if hasattr(self, "sidebar") and self.sidebar.isVisible() and self.sidebar.is_docked():
-            if self.sidebar.geometry() == self._initial_settings_rect:
-                self.sidebar.setGeometry(self.sidebar.dock_rect())
-            else:
-                self.sidebar.move(self.sidebar.pos() + e.pos() - e.oldPos())
-            self._initial_settings_rect = None
 
     def fit_top_bar(self, window_width=None):
         """Drop the top bar's less important parts, one step at a time, until it fits the
@@ -2902,7 +2870,7 @@ class MainWindow(QMainWindow):
             return
         self.save()
         size = (self.normalGeometry() if self.isMaximized() else self.geometry()).size()
-        save_window(size.width(), size.height(), self.sidebar.is_open())
+        save_window(size.width(), size.height(), self.settings_window.is_open())
         if self.hides_on_close() and self.switch_to is None and not self._quitting:
             e.ignore()                  # keep serving the ARC USB and the remote; the tray icon
                                         # or opening the app again shows the window

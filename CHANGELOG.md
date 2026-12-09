@@ -5,6 +5,14 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Settings window:** the settings are a landscape window with tabs down the left (Interface,
+  Control Room, Desktop Audio, View, Remote Control, Mix Files, About) in place of the long
+  slide-out list. The interface picker sits above the tabs and a strip along the bottom shows
+  the hardware mixer, engine and Desktop Audio state on every tab. The window opens over the
+  mixer, stays where it is put, reopens on the tab it was left on, and starts closed. Sections
+  no longer fold; *Display* is now *Channels*, *Meters* and *Window* on the View tab, and the
+  tray icon setting moved there.
+
 - *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
   *Latest changes* to return to the main branch.
 - The engine starts with Openface Mixer. On exit it stays running whenever Desktop Audio ports

@@ -483,7 +483,8 @@ class DesktopDeviceAudioTest(WindowCase):
         self.w.st["desktop_endpoints"] = [active, inactive]
         p._refresh_desktop_audio_button()
         p.desktop_audio_box.set_collapsed(False)
-        self.w.sidebar.show()
+        self.w.settings_window.show()
+        self.w.settings.show_tab("desktop")
         self.settle()
         self.assertTrue(p.desktop_audio_key.isHidden())
         self.assertTrue(p.desktop_audio_btn.isHidden())
@@ -530,7 +531,8 @@ class DesktopDeviceAudioTest(WindowCase):
         self.w.st["desktop_endpoints"] = [endpoint]
         p._refresh_desktop_audio_button()
         p.desktop_audio_box.set_collapsed(False)
-        self.w.sidebar.show()
+        self.w.settings_window.show()
+        self.w.settings.show_tab("desktop")
         self.settle()
         menus = []
 
@@ -577,7 +579,8 @@ class DesktopDeviceAudioTest(WindowCase):
         self.addCleanup(p._refresh_desktop_audio_button)
         self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
         p.desktop_audio_box.set_collapsed(False)
-        self.w.sidebar.show()
+        self.w.settings_window.show()
+        self.w.settings.show_tab("desktop")
         self.w.st["desktop_endpoints"] = []
         p._refresh_desktop_audio_button()
         self.settle()
@@ -643,7 +646,8 @@ class DesktopDeviceAudioTest(WindowCase):
         self.w.st["desktop_endpoints"] = [inactive] * 8
         p._refresh_desktop_audio_button()
         p.desktop_audio_box.set_collapsed(False)
-        self.w.sidebar.show()
+        self.w.settings_window.show()
+        self.w.settings.show_tab("desktop")
         self.settle()
         self.assertEqual(devices.count(), 8)
         self.assertGreater(devices.height(), two_rows)

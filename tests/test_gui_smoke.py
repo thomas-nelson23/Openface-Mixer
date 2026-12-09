@@ -44,15 +44,20 @@ def exercise(app, w, check):
         w.view_btns[view].click()
         pump(app)
         check(w.tabs.currentIndex() == view, f"view {view} was not shown")
-    for want_open in (False, True):                 # the settings sidebar
-        w.settings_btn.click()
+    check(not w.settings_window.is_open(), "the settings window did not start closed")
+    w.settings_btn.click()                          # the settings window
+    pump(app)
+    check(w.settings_window.is_open() and w.settings_window.isVisible(),
+          "the settings window did not open")
+    for key in w.settings.pages:                    # each of its tabs
+        w.settings.tab_buttons[key].click()
         pump(app)
-        check(w.sidebar.is_open() == want_open, f"sidebar open is not {want_open}")
-    w.settings.keys_box.set_collapsed(False)        # the shortcut list at its bottom
+        check(w.settings.current_tab() == key, f"settings tab {key} was not shown")
+    check(w.settings.keys_list.isVisible(), "the shortcut list is not on the last tab")
+    w.settings.show_tab("interface")
+    w.settings_btn.click()
     pump(app)
-    check(w.settings.keys_list.isVisible(), "the shortcut list did not open")
-    w.settings.keys_box.set_collapsed(True)
-    pump(app)
+    check(not w.settings_window.isVisible(), "the settings window did not close")
     # a hidden window stops polling for itself and starts again when it is shown
     polls = (w._meter_timer, w._hw_timer, w._profile_timer)
     check(all(t.isActive() for t in polls), "a poll does not run while the window is shown")
