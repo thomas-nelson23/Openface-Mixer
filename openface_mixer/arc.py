@@ -16,38 +16,97 @@ import os
 import re
 from pathlib import Path
 
-from .control_room import WHEEL_TARGETS, control_room, encoder_target
+from .control_room import ENCODER_TARGETS, control_room, encoder_target, is_wheel_target
 from .model import N_GROUPS, N_SLOTS, any_solo
 
 CARDS = Path("/proc/asound/cards")
 CARD_NAME = re.compile(r"\bARC\b", re.I)
 
-# What a key can do, in the groups its list shows them in: (heading, [(action, name)]).
-# Every key can do any of them, as in TotalMix, and more besides. The action is what ui.json
-# keeps, so an action's name here may change but the action itself never does.
+# What a key can do, in the groups the keys window shows them in: (heading, [(action, name)]).
+# Every key can do any of them. The action is what ui.json keeps, so an action's name here may
+# change but the action itself never does.
 # "snapshot:N" recalls preset slot N, "layout:N" layout N, "mute_group:N" / "solo_group:N"
 # switch group N (1..4) as its button above the inputs does.
+# Besides these, "wheel:<fader>" points the encoder at any fader, by its strip's key
+# ("wheel:in:3", "wheel:play:0", "wheel:out:2"); the keys window lists the faders there are.
 ACTION_GROUPS = (
     ("Control room", [("dim", "Dim"), ("mono", "Mono"), ("speaker_b", "Speaker B"),
                       ("talkback", "Talkback"), ("ext_in", "External In"),
                       ("recall", "Recall level"), ("mute_main", "Mute Main Out")]),
-    ("Volume wheel", [("encoder_cycle", "Wheel: switch target"),
-                      ("main", "Wheel: Main Out"), ("phones", "Wheel: Phones 1"),
-                      ("phones2", "Wheel: Phones 2"), ("submix", "Wheel: selected submix")]),
+    ("Wheel: monitors", [("main", "Wheel: Main Out"), ("phones", "Wheel: Phones 1"),
+                         ("phones2", "Wheel: Phones 2")]),
     ("Presets", [(f"snapshot:{n}", f"Preset {n}") for n in range(1, N_SLOTS + 1)]
      + [("snapshot_next", "Next preset"), ("snapshot_prev", "Previous preset")]),
-    ("Groups", [(f"mute_group:{n}", f"Mute group {n}") for n in range(1, N_GROUPS + 1)]
+    ("Groups and solo", [(f"mute_group:{n}", f"Mute group {n}") for n in range(1, N_GROUPS + 1)]
      + [(f"solo_group:{n}", f"Solo group {n}") for n in range(1, N_GROUPS + 1)]
      + [("solo_off", "Clear solo")]),
-    ("Submix", [("mix_next", "Next submix"), ("mix_prev", "Previous submix"),
-                ("trim", "Trim")]),
-    ("Window", [(f"layout:{n}", f"Layout {n}") for n in range(1, N_SLOTS + 1)]
+    ("View", [("mix_next", "Next submix"), ("mix_prev", "Previous submix"), ("trim", "Trim")]
+     + [(f"layout:{n}", f"Layout {n}") for n in range(1, N_SLOTS + 1)]
      + [("show", "Show the window")]),
-    ("", [("none", "Nothing")]),
+    ("Nothing", [("none", "Nothing")]),
 )
 ACTIONS = tuple(a for _heading, group in ACTION_GROUPS for a, _name in group)
-# what the settings call them
 ACTION_NAMES = {a: name for _heading, group in ACTION_GROUPS for a, name in group}
+WHEEL = "wheel:"            # the start of an action that points the encoder at a fader
+# one line on what a key with the action does, for the keys window
+HINTS = {
+    "dim": "Turns Main Out down by the Dim amount. Lit while on.",
+    "mono": "Main Out in mono. Lit while on.",
+    "speaker_b": "Switches Main Out to the Speaker B pair. Lit while on.",
+    "talkback": "Tap to latch Talkback, hold to talk only while held.",
+    "ext_in": "Main Out plays the External In pair. Lit while on.",
+    "recall": "Main Out goes to the Recall level.",
+    "mute_main": "Mutes Main Out. Lit while muted.",
+    "main": "The wheel turns Main Out. Lit while it does.",
+    "phones": "The wheel turns the first Phones output. Press again for Main Out.",
+    "phones2": "The wheel turns the second Phones output. Press again for Main Out.",
+    "snapshot": "Recalls this preset. Lit while it is the one recalled.",
+    "snapshot_next": "Recalls the next stored preset.",
+    "snapshot_prev": "Recalls the previous stored preset.",
+    "mute_group": "Switches this mute group, as its button above the inputs.",
+    "solo_group": "Switches this solo group, as its button above the inputs.",
+    "solo_off": "Switches every solo off. Lit while anything is soloed.",
+    "mix_next": "Shows the next output's submix on the faders.",
+    "mix_prev": "Shows the previous output's submix on the faders.",
+    "trim": "Switches Trim. Lit while on.",
+    "layout": "Recalls this layout.",
+    "show": "Brings the Openface Mixer window to the front.",
+    "none": "The key does nothing and stays dark.",
+    "wheel": "The wheel turns this fader. The key is lit while it does. Press it again and "
+             "the wheel is back on Main Out.",
+}
+
+
+def wheel_fader(action):
+    """The fader key ("in:3") of a "wheel:<fader>" action, or None if it is not one."""
+    if not isinstance(action, str) or not action.startswith(WHEEL):
+        return None
+    key = action[len(WHEEL):]
+    return key if is_wheel_target(key) and key not in ACTION_NAMES else None
+
+
+def is_action(action):
+    return isinstance(action, str) and (action in ACTION_NAMES
+                                        or wheel_fader(action) is not None)
+
+
+def action_name(action, faders=None):
+    """What the keys window calls the action. faders: {fader key: its strip's name} for the
+    faders this interface has; a fader not among them is named by its key."""
+    key = wheel_fader(action)
+    if key is None:
+        return ACTION_NAMES[action]
+    name = (faders or {}).get(key)
+    if name is None:
+        kind, c = key.split(":")
+        row = {"in": "Input", "play": "Playback", "out": "Output"}[kind]
+        return f"Wheel: {row} {int(c) + 1}"
+    return f"Wheel: {name}"
+
+
+def hint(action):
+    return HINTS["wheel" if wheel_fader(action) else action.partition(":")[0]]
+
 
 # TotalMix's default ARC USB layout (printed on the unit): rows 1-2 snapshots 1-8; row 3 Mono,
 # Volume Phones 1, Volume Phones 2, External Input; bottom Talkback, Speaker B, Dim.
@@ -69,7 +128,7 @@ def assignment(keys):
     """The action of every key from a saved assignment (ui.json's "arc_keys"): a key whose entry
     is missing or not an action has its default one."""
     keys = keys if isinstance(keys, list) else []
-    return [k if isinstance(k, str) and k in ACTIONS else default
+    return [k if is_action(k) else default
             for k, default in zip(keys + [None] * N_KEYS, DEFAULT_KEYS)]
 
 
@@ -113,10 +172,12 @@ def key_lit(st, action, active_slot, solo_groups=()):
         return bool(st["mute_groups"][int(n) - 1]["on"])
     if kind == "solo_group":
         return int(n) in solo_groups
-    if action in WHEEL_TARGETS:
+    if action in ENCODER_TARGETS:
         return encoder_target(st, cr["encoder"]) == encoder_target(st, action)
-    if action == "encoder_cycle":
-        return cr["encoder"] != "main"      # lit while the wheel is away from Main Out
+    fader = wheel_fader(action)
+    if fader is not None:
+        return (cr["encoder"] not in ENCODER_TARGETS
+                and encoder_target(st, cr["encoder"]) == encoder_target(st, fader))
     if action == "mute_main":
         return bool(st["out"][cr["main"]]["mute"])
     if action == "solo_off":

@@ -175,13 +175,20 @@ def exercise(app, w, check):
             w.update_meters()
     w.control.arc_btn.click()                       # the ARC USB keys window
     pump(app)
-    for action in [a for a in arc.ACTIONS if a != "show"]:     # every action on a key, pressed
-        box = w.control.arc_dialog.boxes[0]
-        box.setCurrentIndex(box.findData(action))
-        box.activated.emit(box.currentIndex())
+    dialog = w.control.arc_dialog
+    for row in range(dialog.kinds.count()):         # every kind of action, and its list
+        dialog.kinds.setCurrentRow(row)
+        pump(app)
+    wheel = [f"wheel:{r.strips[0].key}" for r in (w.row_in, w.row_play, w.row_out) if r.strips]
+    dialog.close()
+    for action in [a for a in arc.ACTIONS if a != "show"] + wheel:  # each on a key, pressed
+        w.set_arc_keys([action] + arc.DEFAULT_KEYS[1:])
         w.arc_key(0, True)
+        w.arc_encoder(1)
+        w.arc_encoder(-1)
         w.arc_key(0, False)
         pump(app)
+    w.control.arc_btn.click()
     for row in (w.row_in, w.row_play, w.row_out):   # a recalled layout may have folded one
         if row.folded:
             row.fold_btn.click()

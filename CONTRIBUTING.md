@@ -22,7 +22,7 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   control_room.py       Dim, Recall, Mono, Speaker B, Phones, Talkback, Ext In on top of the matrix (no Qt)
   arc.py                ARC USB remote: find it, parse its MIDI, key layout and LEDs (no Qt)
   control_panel.py      Control Room settings box and the ARC USB port watcher
-  arc_keys_dialog.py    the ARC USB keys window: any key, any action, laid out like the unit
+  arc_keys_dialog.py    the ARC USB keys window: any key, any action, and the wheel on any fader
   config.py             file locations (per device), state load/save
   devices.py            supported devices: channel layout, names, engine and service names
   fireface802.py        Fireface 802 channel layout, settings and DSP command words (no Qt)

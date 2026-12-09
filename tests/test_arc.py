@@ -143,28 +143,44 @@ class DecodeTest(unittest.TestCase):
         self.assertTrue(arc.key_lit(st, "solo_off", None))
         self.assertTrue(arc.key_lit(st, "trim", None))
 
-    def test_a_key_switches_what_the_wheel_turns(self):
+    def test_a_key_points_the_wheel_at_any_fader(self):
         st = m.default_state()
         c = cr.control_room(st)
-        c["phones"] = [4]
-        self.assertEqual([cr.cycle_encoder(st) for _ in range(3)], ["phones", "main", "phones"])
-        self.assertTrue(arc.key_lit(st, "encoder_cycle", None))
-        c["phones"] = [4, 5]
-        self.assertEqual([cr.cycle_encoder(st) for _ in range(3)], ["phones2", "main", "phones"])
-        self.assertEqual(cr.encoder_pair(st), 4)
-        c["phones"] = []
-        self.assertEqual(cr.cycle_encoder(st), "main")      # nothing else to turn
-        self.assertEqual(cr.cycle_encoder(st), "main")
-        self.assertFalse(arc.key_lit(st, "encoder_cycle", None))
-        # the selected submix's output, and back to Main Out from it
-        c["encoder"] = "submix"
-        st["selected"] = 7
-        self.assertEqual(cr.encoder_pair(st), 7)
-        self.assertTrue(arc.key_lit(st, "submix", None))
-        self.assertEqual(cr.step_volume(st, 2)[0], 7)
-        self.assertEqual(cr.cycle_encoder(st), "main")
-        c["encoder"] = "submix"
-        self.assertEqual(cr.load(st, 4)["encoder"], "submix")   # kept across a restart
+        for action in ("wheel:in:3", "wheel:play:0", "wheel:out:2"):
+            self.assertTrue(arc.is_action(action), action)
+            self.assertEqual(arc.assignment([action])[0], action)
+            self.assertFalse(arc.key_lit(st, action, None))
+        for bad in ("wheel:", "wheel:in", "wheel:in:x", "wheel:in:-1", "wheel:bus:1",
+                    f"wheel:out:{m.N_PAIRS}", f"wheel:in:{m.N_IN}", "wheel:main", "encoder_cycle"):
+            self.assertFalse(arc.is_action(bad), bad)
+        self.assertEqual(arc.action_name("wheel:in:3"), "Wheel: Input 4")
+        self.assertEqual(arc.action_name("wheel:in:3", {"in:3": "Vocal"}), "Wheel: Vocal")
+        self.assertTrue(arc.hint("wheel:in:3") and arc.hint("snapshot:2") and arc.hint("dim"))
+        # an input's fader: its level in the submix that is selected, nothing else
+        st["selected"] = 1
+        c["encoder"] = "in:3"
+        self.assertEqual(cr.encoder_key(st), "in:3")
+        self.assertTrue(arc.key_lit(st, "wheel:in:3", None))
+        self.assertFalse(arc.key_lit(st, "main", None))
+        m.set_strip_db(st, "in:3", -10.0)
+        outs = [dict(o) for o in st["out"]]
+        self.assertEqual(cr.step_volume(st, 4), ("in:3", -8.0))
+        self.assertEqual(st["sends"]["in"][3][1][0], -8.0)
+        self.assertIsNone(st["sends"]["in"][3][0][0])           # another submix: untouched
+        self.assertEqual([dict(o) for o in st["out"]], outs)
+        self.assertEqual(st["selected"], 1)
+        # the right channel of a stereo pair is the pair's fader
+        m.set_stereo(st, "in", 2, True)
+        self.assertEqual(cr.encoder_key(st), "in:2")
+        self.assertTrue(arc.key_lit(st, "wheel:in:2", None))
+        # an output's master, and a playback channel
+        c["encoder"] = "out:2"
+        self.assertEqual(cr.step_volume(st, -2)[0], "out:2")
+        c["encoder"] = "play:0"
+        self.assertEqual(cr.encoder_key(st), "play:0")
+        self.assertEqual(cr.load(st, 4)["encoder"], "play:0")   # kept across a restart
+        c["encoder"] = "in:999"
+        self.assertEqual(cr.load(st, 4)["encoder"], "main")
 
     def test_step_slot(self):
         filled = [False, True, False, True, False]

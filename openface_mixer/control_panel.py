@@ -213,6 +213,8 @@ class ControlRoomPanel(Section):
         self.arc_btn.clicked.connect(self.show_arc_keys)
         g.addWidget(self.arc_btn, r + 1, 2)
         self.arc_dialog = None          # made when first opened
+        self.arc_faders = lambda: []    # the window's: [(row title, [(fader key, name)])]
+        self.arc_wheel = lambda: "Main Out"     # the window's: the fader the wheel turns
 
     def set_channels(self, pairs, inputs, input_pairs):
         """pairs / inputs / input_pairs: lists of (label, index) for the combos."""
@@ -268,15 +270,32 @@ class ControlRoomPanel(Section):
         if self.arc_dialog is None:
             self.arc_dialog = ArcKeysDialog(self.arc_keys, self.window())
             self.arc_dialog.keys_changed.connect(self._arc_assign)
+        self.arc_dialog.set_faders(self.arc_faders())
+        self.arc_dialog.set_wheel(self.arc_wheel())
         self.arc_dialog.set_keys(self.arc_keys)
         self.arc_dialog.show()
         self.arc_dialog.raise_()
         self.arc_dialog.activateWindow()
 
-    def arc_key_pressed(self, key):
-        """A key was pressed on the ARC: the keys window, if open, shows which."""
-        if self.arc_dialog is not None and self.arc_dialog.isVisible():
-            self.arc_dialog.show_pressed(key)
+    def arc_key_pressed(self, key, pressed=True):
+        """A key went down or up on the ARC. True if the keys window is open and took it: it
+        picks the key there, and the key does nothing else meanwhile."""
+        if self.arc_dialog is None or not self.arc_dialog.isVisible():
+            return False
+        if pressed:
+            self.arc_dialog.select(key)
+        return True
+
+    def set_arc_wheel(self, name):
+        """The name of the fader the ARC's wheel turns now, for the keys window."""
+        if self.arc_dialog is not None:
+            self.arc_dialog.set_wheel(name)
+
+    def set_arc_keys(self, keys):
+        """The keys' actions were set elsewhere (or here): the keys window shows them."""
+        self.arc_keys = list(keys)
+        if self.arc_dialog is not None and self.arc_dialog.keys != self.arc_keys:
+            self.arc_dialog.set_keys(self.arc_keys)
 
     def _arc_assign(self, keys):
         self.arc_keys = list(keys)
