@@ -28,6 +28,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +68,7 @@
 #define HW_LOG_EVERY     60  /* a device that keeps failing is logged once in this many rounds */
 #define HW_STABLE_TICKS  500 /* and counts as working again once it has stayed open for 10 s */
 #define HW_WATCH_TICKS   25  /* the meters count as watched for 500 ms after a GUI last read them */
+#define GLITCH_LOG_TICKS 250 /* audio glitches the engine saw are logged every 5 s at most */
 #define PW_SETTLE_TICKS   3  /* batch registry changes over 60 ms */
 #define PW_SETTLE_LIMIT  10  /* reconcile within 200 ms even during continuous graph changes */
 
@@ -143,6 +145,20 @@ struct routing_plan {
 	struct routing_channel channels[MAX_ROUTING_CHANNELS];
 };
 
+/* What the audio thread notices about the graph cycles it runs in, for the log: a dropout the
+ * user hears should leave a line that says whether PipeWire's driver skipped (an xrun at the
+ * interface) or this process ran late. Written by the audio thread, read by the main loop. */
+struct glitch_watch {
+	uint64_t next_position;         /* audio thread only: where the next cycle should start */
+	uint64_t last_nsec;             /* audio thread only: when the last cycle started */
+	uint32_t rate;                  /* audio thread only */
+	_Atomic uint32_t skips;         /* cycles that did not follow on from the one before */
+	_Atomic uint32_t late;          /* cycles this node started more than half a period late */
+	_Atomic uint32_t late_max_us;   /* the latest of them */
+	_Atomic uint32_t quantum;       /* frames per cycle, as last seen */
+	uint32_t skips_said, late_said; /* main loop only: what the log has */
+};
+
 struct routing {
 	struct pw_filter *filter;
 	struct spa_hook listener;
@@ -154,6 +170,7 @@ struct routing {
 	void *outputs[MAX_ROUTING_CHANNELS];
 	struct ofm_shm *shm;
 	bool error;
+	struct glitch_watch watch;
 };
 
 struct capture_level {
@@ -1532,11 +1549,41 @@ static int routing_plan_make(const struct data *d, struct routing_plan *plan)
 	return 0;
 }
 
+/* Runs on the audio thread: no locks, no allocation, no I/O. */
+static void glitch_watch_cycle(struct glitch_watch *w, const struct spa_io_clock *clock)
+{
+	uint32_t rate = clock->rate.denom;
+	int64_t period = rate ? (int64_t)clock->duration * 1000000000 / rate : 0;
+	/* a cycle is missing when the sample position jumps, or when this one starts more than
+	 * a period and a half after the last */
+	if (w->rate == rate && w->next_position &&
+	    (clock->position != w->next_position ||
+	     (w->last_nsec && clock->nsec > w->last_nsec &&
+	      (int64_t)(clock->nsec - w->last_nsec) > period + period / 2)))
+		atomic_fetch_add_explicit(&w->skips, 1, memory_order_relaxed);
+	w->rate = rate;
+	w->next_position = clock->position + clock->duration;
+	w->last_nsec = clock->nsec;
+	atomic_store_explicit(&w->quantum, (uint32_t)clock->duration, memory_order_relaxed);
+
+	struct timespec now;
+	if (!rate || !clock->nsec || clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return;
+	int64_t waited = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec - (int64_t)clock->nsec;
+	if (waited > period / 2) {
+		uint32_t us = waited / 1000 > UINT32_MAX ? UINT32_MAX : (uint32_t)(waited / 1000);
+		atomic_fetch_add_explicit(&w->late, 1, memory_order_relaxed);
+		if (us > atomic_load_explicit(&w->late_max_us, memory_order_relaxed))
+			atomic_store_explicit(&w->late_max_us, us, memory_order_relaxed);
+	}
+}
+
 static void routing_process(void *data, struct spa_io_position *position)
 {
 	struct routing *r = data;
 	uint32_t frames = position->clock.duration;
 	size_t bytes = frames * sizeof(float);
+	glitch_watch_cycle(&r->watch, &position->clock);
 	for (unsigned int i = 0; i < r->plan.count; i++) {
 		const float *in = pw_filter_get_dsp_buffer(r->inputs[i], frames);
 		float *out = pw_filter_get_dsp_buffer(r->outputs[i], frames);
@@ -1746,9 +1793,14 @@ static void routing_sync(struct data *d)
 		r->shm = d->shm;
 		char description[160];
 		snprintf(description, sizeof(description), "%s: %s", d->be->key, device->desc);
+		/* No media.class: this node is plumbing between the desktop device and the interface,
+		 * not a device. With a device class ("Audio/Duplex") PipeWire's PulseAudio server
+		 * lists it as a sink and a source that never get a format, and logs two warnings
+		 * for it every time any program lists the sound devices, several times a second
+		 * on a desktop. */
 		struct pw_properties *props = pw_properties_new(PW_KEY_NODE_NAME, r->name,
-				PW_KEY_NODE_DESCRIPTION, description, PW_KEY_MEDIA_CLASS, "Audio/Duplex",
-				PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Duplex",
+				PW_KEY_NODE_DESCRIPTION, description,
+				PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter",
 				PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_AUTOCONNECT, "false",
 				"node.virtual", "true", "wireplumber.is-virtual", "true", NULL);
 		if (!props) {
@@ -2037,6 +2089,27 @@ static void pw_connect(struct data *d)
 	relink(d);
 }
 
+/* Says in the log what the audio thread counted since the last time, at most once in
+ * GLITCH_LOG_TICKS. The first cycles of a new node are left out: starting up is not a glitch. */
+static void glitch_report(struct data *d)
+{
+	for (int i = 0; i < d->n_routings; i++) {
+		struct routing *r = d->routings[i];
+		struct glitch_watch *w = &r->watch;
+		uint32_t skips = atomic_load_explicit(&w->skips, memory_order_relaxed);
+		uint32_t late = atomic_load_explicit(&w->late, memory_order_relaxed);
+		if (skips == w->skips_said && late == w->late_said)
+			continue;
+		uint32_t late_max = atomic_exchange_explicit(&w->late_max_us, 0, memory_order_relaxed);
+		fprintf(stderr, "openface-mixer: audio glitch on %s: %u skipped and %u late graph "
+			"cycles (latest %u us) at %u frames; %u and %u since this device was made\n",
+			r->device_name, skips - w->skips_said, late - w->late_said, late_max,
+			atomic_load_explicit(&w->quantum, memory_order_relaxed), skips, late);
+		w->skips_said = skips;
+		w->late_said = late;
+	}
+}
+
 static bool routing_failed(const struct data *d)
 {
 	for (int i = 0; i < d->n_routings; i++)
@@ -2084,6 +2157,8 @@ static void pw_tick(struct data *d)
 		d->graph_dirty = true;
 		d->graph_quiet_ticks = 0;
 	}
+	if (d->hw_ticks % GLITCH_LOG_TICKS == 0)
+		glitch_report(d);
 	if (d->core && !d->no_sink && d->hw_ticks % HW_RETRY_TICKS == 0) {
 		nodes_apply(d);
 		if (!d->n_routings || routing_failed(d))
