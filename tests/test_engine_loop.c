@@ -719,6 +719,26 @@ static void check_nodes_parse(void)
 	check("duplex output is enabled", cfg[0].playback_enabled, 1);
 	check("capture belongs to named device", strcmp(cfg[1].device_name, "studio"), 0);
 	check("capture retains its source identity", strcmp(cfg[1].name, "mic"), 0);
+	check("a mono output device",
+	      parse("sink-device ofm_sink_talk mono 5 -1 5 -1 -1 -1 Talk\n", cfg, 4), 1);
+	check("mono layout", cfg[0].layout, DESKTOP_MONO);
+	check("mono output has one channel", cfg[0].n_channels, 1);
+	check("mono output channel", cfg[0].desktop_chan[0][0], 5);
+	check("mono output is off at 4x", cfg[0].desktop_chan[2][0], -1);
+	struct pw_node mono_node = { .cfg = cfg[0] };
+	node_args(&desktop, &mono_node, args, sizeof(args));
+	check("mono output position", strstr(args, "audio.position = [ MONO ]") != NULL, 1);
+	check("a mono output takes no right channel",
+	      parse("sink-device ofm_sink_talk mono 5 6 5 6 5 6 Talk\n", cfg, 4), -1);
+	check("an input-only device and its microphone",
+	      parse("duplex-device ofm_sink_mic none 0 Mic\n"
+		    "source-device ofm_sink_mic mic 15 -1 15 -1 -1 -1 ofm:Mic Input AN 16\n",
+		    cfg, 4), 2);
+	check("input-only device plays nothing", cfg[0].playback_enabled, 0);
+	check("input-only device has no output channels", cfg[0].n_channels, 0);
+	check("its microphone belongs to it", strcmp(cfg[1].device_name, "ofm_sink_mic"), 0);
+	check("a device without output cannot play",
+	      parse("duplex-device ofm_sink_mic none 1 Mic\n", cfg, 4), -1);
 	check("empty: none at all", parse("# nothing\n", cfg, 4), 0);
 	for (int i = 0; i < 32; i++)
 		used += snprintf(text + used, sizeof(text) - used,
@@ -822,6 +842,35 @@ static void check_routing_plan(void)
 		      "source-device booth line 6 -1 6 -1 6 -1 ofm:Booth Input AN 11\n",
 		      cfg, 4);
 	check("two duplex devices parse", count, 4);
+	{
+		struct pw_node_cfg mic_cfg[2];
+		static struct pw_node mic_nodes[2];
+		struct data mic = d;
+		check("input-only device parses",
+		      parse("duplex-device mic none 0 Mic\n"
+			    "source-device mic m 15 -1 15 -1 -1 -1 ofm:Mic Input AN 16\n",
+			    mic_cfg, 2), 2);
+		mic.n_nodes = 2;
+		for (int i = 0; i < 2; i++) {
+			mic_nodes[i].cfg = mic_cfg[i];
+			mic.nodes[i] = &mic_nodes[i];
+		}
+		check("input-only plan", routing_plan_make_for_device(&mic, &mic_nodes[0].cfg,
+								    &plan), 0);
+		check("input-only device routes only its microphone", plan.count, 1);
+		check("the microphone records", plan.channels[0].capture, 1);
+		check("the microphone is mono", strcmp(
+			plan.channels[0].output, "test:ofm:capture/Mic Input AN 16:MONO"), 0);
+		check("mono output plan",
+		      parse("sink-device talk mono 5 -1 5 -1 -1 -1 Talk\n", mic_cfg, 2), 1);
+		mic.n_nodes = 1;
+		mic_nodes[0].cfg = mic_cfg[0];
+		check("mono output routes", routing_plan_make_for_device(&mic, &mic_nodes[0].cfg,
+								       &plan), 0);
+		check("mono output has one port", plan.count, 1);
+		check("mono output port", strcmp(plan.channels[0].output,
+						 "test:ofm:hardware_playback/Talk Pair 1 6:MONO"), 0);
+	}
 	d.n_nodes = count;
 	for (int i = 0; i < count; i++) {
 		nodes[i].cfg = cfg[i];

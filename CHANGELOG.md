@@ -5,6 +5,15 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Desktop Audio:** inputs on their own. **+ Add input** makes a recording device your
+  programs see as a microphone, from any interface input (a mic on input 16, say), with no
+  playback device beside it.
+- **Desktop Audio:** mono outputs. An output device can be Mono, on any one interface channel.
+  Inputs choose Mono or Stereo right on their card.
+- **Desktop Audio tab:** redesigned in the settings' look. Outputs and Inputs sit side by side
+  as cards you edit in place (name, layout, channels, on/off, remove); the pop-up device
+  manager and editor are gone.
+
 - **Stability:** the engine's internal routing nodes no longer present themselves to PipeWire
   as sound devices. They made PipeWire's PulseAudio server write about 50 warnings a second
   to the system log while the mixer window was open ("sink not ready"), which also pushed

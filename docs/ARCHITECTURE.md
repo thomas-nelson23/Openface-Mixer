@@ -42,11 +42,13 @@ of the engine is the same for all of them.
   the last read it drops to `meter_idle_us`, once a second, only so that `hw_levels` stays
   true (the USB Firefaces ten times a second: their meter request also keeps the device's
   MIDI port awake). The first read of a GUI that comes back wakes the thread at the next tick.
-- Each named Desktop Audio device configures its playback layout, output pairs and capture
-  inputs in one editor, and the settings list shows its input/output assignments. Each device
-  exposes matching `Audio/Sink` and `Audio/Source` nodes when their respective directions are
-  selected. A separate internal filter connects both to the interface. The engine
-  writes `sink-device` and `source-device` records tied to each enabled endpoint in `sinks.conf`.
+- Each named Desktop Audio device has a playback layout (Mono, Stereo … Cube, or `none` for an
+  input-only device) with its output channels, and capture inputs. The Desktop Audio tab edits
+  them in place as cards, outputs and inputs in two lists. Each device exposes an `Audio/Sink`
+  and an `Audio/Source` node for the directions it has. A separate internal filter connects
+  both to the interface. The app writes `sink-device` (or, for an input-only device,
+  `duplex-device NAME none 0`) and `source-device` records for each enabled endpoint in
+  `sinks.conf`; a mono `sink-device` has one channel and `-1` for its right PCM channels.
   Disabled devices retain their assignments but create no input or output ports.
   Desktop Audio descriptions and ports are prefixed with the engine's device key (for example,
   `ufx3:`); only one physical unit per key is supported, so same-model instance suffixes are not

@@ -19,6 +19,7 @@ DESC_BYTES = 95         # what the engine takes (struct pw_node_cfg's desc, with
 PREFIX = "ofm:"
 SINK_NAME = "openface_mixer_playback"      # SINK_NAME in the engine: the playback sink's node
 LAYOUTS = {
+    "Mono": ("mono", 1),
     "Stereo": ("stereo", 1),
     "Quad": ("quad", 2),
     "5.1": ("5.1", 3),
@@ -27,7 +28,9 @@ LAYOUTS = {
     "Cube": ("cube", 4),
 }
 LAYOUT_NAMES = {layout: name for name, (layout, _pairs) in LAYOUTS.items()}
+NO_OUTPUT = "none"      # an input-only device: a microphone for the desktop, no playback
 LAYOUT_PAIR_LABELS = {
+    "mono": ("Mono",),
     "stereo": ("Front L / Front R",),
     "quad": ("Front L / Front R", "Rear L / Rear R"),
     "5.1": ("Front L / Front R", "Center / LFE", "Side L / Side R"),
@@ -99,6 +102,35 @@ def checked_playback_ports(channels, dev):
     return [ch for ch in playback_pairs(dev) if ch in selected][:MAX_DESKTOP_PAIRS]
 
 
+def is_mono(endpoint):
+    return endpoint.get("layout") == "mono"
+
+
+def endpoint_channels(endpoint):
+    """The interface playback channels a device's output uses: its single channel when mono,
+    both channels of each pair otherwise, none for an input-only device."""
+    if is_mono(endpoint):
+        return tuple(endpoint["pairs"])
+    return tuple(ch for pair in endpoint["pairs"] for ch in (pair, pair + 1))
+
+
+def output_choices(dev, layout):
+    """What one speaker of this layout can be set to: any playback channel when mono, a stereo
+    pair (its first channel) otherwise."""
+    if layout == "mono":
+        return list(dev.pcm_channels("play", 1))
+    return playback_pairs(dev)
+
+
+def output_label(dev, layout, ch):
+    return dev.chan_label("play", ch, 1) if layout == "mono" else dev.pair_label("play", ch, 1)
+
+
+def input_label(dev, port):
+    return (dev.pair_label("in", port["ch"], 1) if port["stereo"] else
+            dev.chan_label("in", port["ch"], 1))
+
+
 def new_endpoint(name, layout, pairs, enabled=True, inputs=None):
     """A desktop device with a stable identifier independent of its display name."""
     return {"id": uuid.uuid4().hex[:16], "name": clean_name(name), "layout": layout,
@@ -109,7 +141,6 @@ def checked_endpoints(endpoints, dev):
     """Valid per-interface duplex desktop devices, in saved order."""
     if not isinstance(endpoints, list):
         return []
-    available = set(playback_pairs(dev))
     result, ids, assigned, capture_ids = [], set(), set(), set()
     for endpoint in endpoints[:MAX_DESKTOP_ENDPOINTS]:
         if not isinstance(endpoint, dict):
@@ -117,25 +148,30 @@ def checked_endpoints(endpoints, dev):
         identity, name, layout = endpoint.get("id"), endpoint.get("name"), endpoint.get("layout")
         if (not isinstance(identity, str) or not re.fullmatch(r"[a-zA-Z0-9_]{1,32}", identity)
                 or identity in ids or not isinstance(name, str) or not isinstance(layout, str)
-                or layout not in LAYOUT_NAMES or not isinstance(endpoint.get("enabled"), bool)):
+                or (layout not in LAYOUT_NAMES and layout != NO_OUTPUT)
+                or not isinstance(endpoint.get("enabled"), bool)):
             continue
         name = clean_name(name)
         if not name:
             continue
-        code, count = LAYOUTS[LAYOUT_NAMES[layout]]
+        code, count = (layout, 0) if layout == NO_OUTPUT else LAYOUTS[LAYOUT_NAMES[layout]]
         pairs = endpoint.get("pairs")
         if not isinstance(pairs, list) or len(pairs) != count:
             continue
+        available = set(output_choices(dev, code))
         if (any(not isinstance(ch, int) or isinstance(ch, bool) or ch not in available
                 for ch in pairs) or len(set(pairs)) != count):
             continue
-        if endpoint["enabled"] and assigned.intersection(pairs):
+        used = set(endpoint_channels({"layout": code, "pairs": pairs}))
+        if endpoint["enabled"] and assigned.intersection(used):
             continue
-        if endpoint["enabled"]:
-            assigned.update(pairs)
         remaining_inputs = MAX_DESKTOP_SOURCES - len(capture_ids)
         inputs = checked_capture_ports(endpoint.get("inputs", []), dev, capture_ids)
         inputs = inputs[:remaining_inputs]
+        if code == NO_OUTPUT and not inputs:
+            continue        # an input-only device with no inputs left is nothing at all
+        if endpoint["enabled"]:
+            assigned.update(used)
         capture_ids.update(capture_identity(port) for port in inputs)
         ids.add(identity)
         result.append({"id": identity, "name": name, "layout": code,
@@ -144,11 +180,12 @@ def checked_endpoints(endpoints, dev):
 
 
 def active_playback_pairs(endpoints):
-    """The unique hardware pairs used by enabled desktop playback endpoints."""
+    """The unique hardware pairs used by enabled desktop playback endpoints (for a mono
+    device, the pair its channel is in)."""
     if not isinstance(endpoints, list):
         return []
-    return sorted({ch for endpoint in endpoints if endpoint["enabled"]
-                   for ch in endpoint["pairs"]})
+    return sorted({ch - ch % 2 if is_mono(endpoint) else ch for endpoint in endpoints
+                   if endpoint["enabled"] for ch in endpoint["pairs"]})
 
 
 def active_capture_ports(endpoints):
@@ -336,12 +373,18 @@ def file_text(lst, dev, playback_ports=None, capture_ports=None, desktop_endpoin
                 continue
             values = []
             for ch in endpoint["pairs"]:
-                e = configured.get(ch) or {"kind": "sink", "ch": ch, "stereo": True,
-                                            "name": dev.pair_label("play", ch, 1)}
+                if is_mono(endpoint):
+                    e = {"kind": "sink", "ch": ch, "stereo": False, "name": endpoint["name"]}
+                else:
+                    e = configured.get(ch) or {"kind": "sink", "ch": ch, "stereo": True,
+                                                "name": dev.pair_label("play", ch, 1)}
                 values.extend(str(value) for pair in pcm_map(dev, e) for value in pair)
             node = playback_node_name(endpoint, dev)
-            lines.append(f"sink-device {node} {endpoint['layout']} "
-                         f"{' '.join(values)} {endpoint['name']}")
+            if endpoint["layout"] == NO_OUTPUT:     # the engine makes only its source
+                lines.append(f"duplex-device {node} {NO_OUTPUT} 0 {endpoint['name']}")
+            else:
+                lines.append(f"sink-device {node} {endpoint['layout']} "
+                             f"{' '.join(values)} {endpoint['name']}")
             for port in endpoint["inputs"]:
                 identity, stereo = capture_identity(port), port["stereo"]
                 ch = identity // 2

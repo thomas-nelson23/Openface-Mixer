@@ -841,8 +841,9 @@ class MainWindow(QMainWindow):
         cr = control_room.control_room(self.st)
         playback = [(sinks.playback_node_name(endpoint, self.dev), endpoint["name"],
                      endpoint["layout"],
-                     tuple(ch for pair in endpoint["pairs"] for ch in (pair, pair + 1)))
-                    for endpoint in self.st.get("desktop_endpoints", []) if endpoint["enabled"]]
+                     sinks.endpoint_channels(endpoint))
+                    for endpoint in self.st.get("desktop_endpoints", [])
+                    if endpoint["enabled"] and endpoint["pairs"]]
         capture_present = set(self.dev.pcm_channels("in", self.mode)) & set(self.channels("in"))
         capture = []
         for endpoint in self.st["desktop_endpoints"]:
