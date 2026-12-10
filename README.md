@@ -94,6 +94,9 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   are not part of a workspace. Descriptions and ports are prefixed by the Openface Mixer device
   key (for example, `ufx3:`). Multiple physical units of the same model are not supported yet,
   so no numeric instance suffix is used.
+
+  ![The Desktop Audio tab: Outputs and Inputs side by side, a card per device](docs/screenshots/desktop-audio.png)
+
   Inputs carry the interface's capture channels, not a DSP submix. Each has a **DA M** (mono) or
   **DA S** (stereo) fader pinned at the right of Hardware Inputs, controlled by the **Cntrl Rm**
   display toggle. Recording gain is independent per device and does not change hardware
