@@ -326,9 +326,26 @@ static void check_tick(struct ofm_shm *s)
 	check("only one full send", fake.syncs - syncs <= HW_RETRY_TICKS, 1);
 	check("active after the reconnect", s->hw_state, DFU_STATE_ACTIVE);
 
+	/* one status read that fails is asked again on the next tick: the device stays open and
+	 * the mix is not sent again (that would interrupt everything the interface plays) */
+	int closes = fake.closes, fulls = fake.full_syncs, statuses = fake.statuses;
+	fake.status_err = -EIO;
+	for (int i = 0; i < HW_STATUS_TICKS && fake.statuses == statuses; i++)
+		ticks(&d, 1);
+	check("status read failed once", fake.statuses, statuses + 1);
+	check("still open after one failed status read", fake.closes, closes);
+	check("still active", s->hw_state, DFU_STATE_ACTIVE);
+	fake.status_err = 0;
+	ticks(&d, 1);
+	check("status read again on the next tick", fake.statuses, statuses + 2);
+	ticks(&d, HW_STATUS_TICKS);
+	check("no close after it answered", fake.closes, closes);
+	check("no full resend after it answered", fake.full_syncs, fulls);
+
 	/* a device that stops answering reads as that, not as an error */
 	fake.status_err = -ENODATA;
-	ticks(&d, HW_STATUS_TICKS);
+	ticks(&d, HW_STATUS_TICKS + HW_STATUS_TRIES);
+	check("lost after failing in a row", fake.closes, closes + 1);
 	check("no reply", s->hw_state, DFU_STATE_NO_REPLY);
 	fake.status_err = 0;
 }
@@ -1349,6 +1366,56 @@ static void check_desktop_hardware_gate(struct ofm_shm *s)
 	d.n_nodes = 0;
 }
 
+/* What the audio thread counts for the log: a cycle that does not follow on from the last (by
+ * sample position or by time) is a skip; a rate change or the first cycle is not. */
+static void check_glitch_watch(void)
+{
+	static struct glitch_watch w;
+	struct spa_io_clock clock = { .rate = { 1, 48000 }, .duration = 1024 };
+	const uint64_t period = 1024ull * 1000000000 / 48000;
+
+	/* nsec 0: the lateness check is left out, so only skips are counted here */
+	clock.position = 4096;
+	glitch_watch_cycle(&w, &clock);
+	check("first cycle is no skip", atomic_load(&w.skips), 0);
+	clock.position += 1024;
+	glitch_watch_cycle(&w, &clock);
+	check("following cycle is no skip", atomic_load(&w.skips), 0);
+	clock.position += 2048;                 /* one cycle never came */
+	glitch_watch_cycle(&w, &clock);
+	check("position jump is a skip", atomic_load(&w.skips), 1);
+	clock.rate.denom = 96000;               /* the graph changed rate: positions start again */
+	clock.position = 0;
+	glitch_watch_cycle(&w, &clock);
+	check("rate change is no skip", atomic_load(&w.skips), 1);
+	check("quantum recorded", atomic_load(&w.quantum), 1024);
+	check("no lateness without a cycle time", atomic_load(&w.late), 0);
+
+	/* by time: the position follows on, but the cycle started three periods after the last */
+	memset(&w, 0, sizeof(w));
+	clock.rate.denom = 48000;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	uint64_t t = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec + 1000000000;  /* not late */
+	clock.position = 0, clock.nsec = t;
+	glitch_watch_cycle(&w, &clock);
+	clock.position += 1024, clock.nsec = t + period;
+	glitch_watch_cycle(&w, &clock);
+	check("on-time cycle is no skip", atomic_load(&w.skips), 0);
+	clock.position += 1024, clock.nsec = t + 4 * period;
+	glitch_watch_cycle(&w, &clock);
+	check("time gap is a skip", atomic_load(&w.skips), 1);
+	check("cycles that start in time are not late", atomic_load(&w.late), 0);
+
+	/* a cycle this node starts a whole period after the driver did */
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	clock.position += 1024;
+	clock.nsec = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec - period;
+	glitch_watch_cycle(&w, &clock);
+	check("late cycle counted", atomic_load(&w.late), 1);
+	check("lateness recorded", atomic_load(&w.late_max_us) >= period / 1000, 1);
+}
+
 int main(void)
 {
 	char config[] = "/tmp/ofm-test-XXXXXX";
@@ -1375,6 +1442,7 @@ int main(void)
 	check_args();
 	check_engine_defaults();
 	check_desktop_hardware_gate(s);
+	check_glitch_watch();
 	rmdir(config);
 	if (!failed)
 		printf("test_engine_loop: ok\n");

@@ -97,6 +97,10 @@ def main():
                             for obj in objects if obj.get("type") == "PipeWire:Interface:Node"
                             for p in [obj.get("info", {}).get("props", {})]}
 
+                def routing_classes():
+                    return {name: media_class for name, media_class in devices()
+                            if name and name.endswith(".routing")}
+
                 expected = {("ofm_sink_studio", "Audio/Sink"),
                             ("ofm_sink_studio.capture", "Audio/Source"),
                             ("ofm_sink_booth", "Audio/Sink"),
@@ -129,6 +133,14 @@ def main():
                     if (f"ofm_sink_{name}.routing" in sink_list or
                             f"ofm_sink_{name}.routing" in source_list):
                         raise RuntimeError(f"{name} internal routing appeared as a desktop device")
+                # The routing nodes are plumbing: with a device class PipeWire's PulseAudio
+                # server warns about them every time a program lists the sound devices.
+                routing = wait_for(routing_classes, "internal routing nodes")
+                if any(routing.values()):
+                    raise RuntimeError(f"Internal routing nodes have a device class: {routing}")
+                log.flush()
+                if "not ready" in (runtime / "services.log").read_text(errors="replace"):
+                    raise RuntimeError("PulseAudio server warned about a node without a format")
                 playback = runtime / "playback.raw"
                 playback.write_bytes(struct.pack("<2f", 0.625, 0.75) * 48000 * 10)
                 player = subprocess.Popen(["pw-cat", "--playback", "--target",
