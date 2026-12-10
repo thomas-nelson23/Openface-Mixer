@@ -326,9 +326,26 @@ static void check_tick(struct ofm_shm *s)
 	check("only one full send", fake.syncs - syncs <= HW_RETRY_TICKS, 1);
 	check("active after the reconnect", s->hw_state, DFU_STATE_ACTIVE);
 
+	/* one status read that fails is asked again on the next tick: the device stays open and
+	 * the mix is not sent again (that would interrupt everything the interface plays) */
+	int closes = fake.closes, fulls = fake.full_syncs, statuses = fake.statuses;
+	fake.status_err = -EIO;
+	for (int i = 0; i < HW_STATUS_TICKS && fake.statuses == statuses; i++)
+		ticks(&d, 1);
+	check("status read failed once", fake.statuses, statuses + 1);
+	check("still open after one failed status read", fake.closes, closes);
+	check("still active", s->hw_state, DFU_STATE_ACTIVE);
+	fake.status_err = 0;
+	ticks(&d, 1);
+	check("status read again on the next tick", fake.statuses, statuses + 2);
+	ticks(&d, HW_STATUS_TICKS);
+	check("no close after it answered", fake.closes, closes);
+	check("no full resend after it answered", fake.full_syncs, fulls);
+
 	/* a device that stops answering reads as that, not as an error */
 	fake.status_err = -ENODATA;
-	ticks(&d, HW_STATUS_TICKS);
+	ticks(&d, HW_STATUS_TICKS + HW_STATUS_TRIES);
+	check("lost after failing in a row", fake.closes, closes + 1);
 	check("no reply", s->hw_state, DFU_STATE_NO_REPLY);
 	fake.status_err = 0;
 }

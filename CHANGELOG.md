@@ -12,6 +12,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - **Stability:** the engine now writes a line to its log when the audio it carries glitches:
   how many PipeWire graph cycles were skipped (an xrun at the interface) and how many the
   engine itself ran late for. `journalctl --user -u openface-mixer-engine` shows them.
+- **Stability:** one status read the interface does not answer no longer makes the engine drop
+  the device and load the whole mix again (which clears every route for a moment: a gap and a
+  click in everything playing). The engine asks again first and only gives up after three
+  failures in a row.
 
 - **Settings window:** the settings are a landscape window with tabs down the left (Interface,
   Control Room, Desktop Audio, View, Remote Control, Mix Files, About) in place of the long
