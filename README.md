@@ -80,19 +80,23 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   centre. Linking two channels keeps what each had on its own, and unlinking brings it back.
 - **Hardware controls and effects:** model-specific device controls, effects, and known
   limitations are documented in [docs/HARDWARE.md](docs/HARDWARE.md).
-- **PipeWire desktop audio:** Create named devices in the **Settings → Desktop Audio** list.
-  Double-click an active device to edit it or an inactive device to open the manager. Right-click
-  a device to enable or disable it or to manage devices. With no devices, a "None" button opens the manager.
-  Each device is configured for hardware inputs and outputs together: choose Stereo, Quad, 5.1,
-  6.0 Front, 7.1 or Cube, assign output pairs in speaker order, and select up to 32 mono inputs
-  or stereo pairs across all devices, with at most 32 input channels per device (a stereo pair
-  counts as two). Each interface starts with no device, so nothing appears in your sound settings until you create one (click **None**, then add a device). Each named device appears in desktop sound settings as matching playback
-  and recording devices, backed by separate PipeWire sink and source nodes. A disabled device
-  retains its assignments but exposes neither inputs nor outputs. **Disable all** turns off
-  all Desktop Audio devices. Devices and names are local to the interface and
+- **PipeWire desktop audio:** **Settings → Desktop Audio** has two lists side by side.
+  **Outputs** are devices programs play to: click **+ Add output**, name it, and choose Mono,
+  Stereo, Quad, 5.1, 6.0 Front, 7.1 or Cube and the interface channels for each speaker (a
+  mono output takes one channel). **Inputs** are devices programs record from, like a
+  microphone: click **+ Add input**, name it, choose Mono or Stereo and the interface input it
+  records (**+ Channel** adds more, up to 32 input channels per device, a stereo pair counting
+  as two). Everything is edited in place on the tab; the tick on each card switches a device on
+  or off (it keeps its settings), and × removes it. A device may play and record under one
+  name (older setups made them that way): it shows in both lists, and × in one list removes
+  only that side. Each interface starts with no device, so nothing appears in your sound
+  settings until you add one. Devices and names are local to the interface and
   are not part of a workspace. Descriptions and ports are prefixed by the Openface Mixer device
   key (for example, `ufx3:`). Multiple physical units of the same model are not supported yet,
   so no numeric instance suffix is used.
+
+  ![The Desktop Audio tab: Outputs and Inputs side by side, a card per device](docs/screenshots/desktop-audio.png)
+
   Inputs carry the interface's capture channels, not a DSP submix. Each has a **DA M** (mono) or
   **DA S** (stereo) fader pinned at the right of Hardware Inputs, controlled by the **Cntrl Rm**
   display toggle. Recording gain is independent per device and does not change hardware
@@ -113,8 +117,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   and engine, so a Digiface and a Fireface can run side by side.
 - **Engine lifecycle:** the app starts the engine when it opens. After exit, it keeps running
   whenever any Desktop Audio device is enabled, keeping it available without active streams.
-  Use **Disable all** to disconnect Desktop Audio devices from the hardware. When a device is
-  enabled, the installed per-interface user service starts the engine at login and restores the
+  Switch every Desktop Audio device off to disconnect them from the hardware. When a device is
+  on, the installed per-interface user service starts the engine at login and restores the
   saved mix and Desktop Audio devices; disabling all devices disables login startup.
   Login startup requires the installed systemd user service. A source checkout still runs its own
   engine while the app is open; login uses the installed engine. Application routing links remain
@@ -147,8 +151,8 @@ Hardware-specific connection and compatibility notes are in
    *record* all 32 inputs in apps, switch the Digiface to the **Pro Audio** profile: click
    *Record all inputs* in the settings panel (Digiface only), or pick the profile in your sound
    settings.
-3. In **Settings → Desktop Audio**, click **None** to open the device manager and create your first device. Configure each device's layout,
-   output pairs and capture inputs together. Disable devices when they are not needed.
+3. In **Settings → Desktop Audio**, click **+ Add output** for a device your programs play to,
+   and **+ Add input** for one they record from (a microphone on an interface input, say).
 4. Click an output's name tag (bottom row) to select its submix, then raise input and playback
    faders. Alternatively, click cells in the **Matrix** view.
 

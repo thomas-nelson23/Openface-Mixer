@@ -82,7 +82,7 @@ class SettingsWindowTest(WindowCase):
             for key, page in panel.pages.items():
                 if page.isAncestorOf(section):
                     on_page[section.title_text()] = key
-        for title in ("STATUS", "CLOCK", "OPTICAL PORTS", "CONTROL ROOM", "DESKTOP AUDIO",
+        for title in ("STATUS", "CLOCK", "OPTICAL PORTS", "CONTROL ROOM", "OUTPUTS", "INPUTS",
                       "CHANNELS", "METERS", "WINDOW", "NETWORK REMOTE", "MACKIE CONTROL", "MIX",
                       "UPDATES", "KEYBOARD SHORTCUTS"):
             self.assertEqual(on_page.get(title), PLACE[title][0], title)

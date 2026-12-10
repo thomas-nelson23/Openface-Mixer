@@ -81,6 +81,8 @@
 
 enum desktop_layout {
 	DESKTOP_AUTO,
+	DESKTOP_NONE,           /* an input-only device: no playback channels */
+	DESKTOP_MONO,
 	DESKTOP_STEREO,
 	DESKTOP_QUAD,
 	DESKTOP_51,
@@ -780,9 +782,10 @@ static void desktop_hardware_status(struct data *d)
 		if (cfg->aggregate && cfg->playback_enabled && out) {
 			struct routing *r = routing_for_device(d, cfg->name);
 			struct obj *node = r ? node_by_prefix(d, r->name, 1) : NULL;
-			for (unsigned int i = 0; node && i + 1 < cfg->n_channels; i += 2) {
+			for (unsigned int i = 0; node && i < cfg->n_channels; i += 2) {
 				bool complete = true;
-				for (unsigned int side = 0; side < 2; side++) {
+				unsigned int sides = cfg->n_channels - i < 2 ? 1 : 2;   /* 1: mono */
+				for (unsigned int side = 0; side < sides; side++) {
 					char route_name[160];
 					struct routing_channel *route = NULL;
 					if (playback_port_name(d, cfg, i + side, "hardware_playback",
@@ -961,6 +964,7 @@ static bool desktop_layout_parse(const char *text, enum desktop_layout *layout,
 		enum desktop_layout layout;
 		unsigned int pairs;
 	} layouts[] = {
+		{ "none", DESKTOP_NONE, 0 }, { "mono", DESKTOP_MONO, 1 },
 		{ "stereo", DESKTOP_STEREO, 1 }, { "quad", DESKTOP_QUAD, 2 },
 		{ "5.1", DESKTOP_51, 3 }, { "6.0-front", DESKTOP_60_FRONT, 3 },
 		{ "7.1", DESKTOP_71, 4 }, { "cube", DESKTOP_CUBE, 4 },
@@ -990,6 +994,8 @@ static bool desktop_map_value(char **cursor, int *value)
  *	sink-device NAME LAYOUT [L1 R1 L2 R2 L4 R4]... DESCRIPTION
  *	duplex-device NAME LAYOUT ENABLED [L1 R1 L2 R2 L4 R4]... DESCRIPTION
  *	source-device DEVICE SOURCE [L1 R1 L2 R2 L4 R4] DESCRIPTION
+ * A mono layout has one channel: its R values are -1. Layout "none" (no pairs) is an
+ * input-only device, only as a duplex-device with ENABLED 0: just its source-devices. 
  * Empty lines and lines starting with # are skipped. */
 static int nodes_parse_entries(char *text, struct pw_node_cfg *cfg, int max)
 {
@@ -1022,23 +1028,27 @@ static int nodes_parse_entries(char *text, struct pw_node_cfg *cfg, int max)
 			if (parsed != (strcmp(kind, "duplex-device") == 0 ? 3 : 2) ||
 			    off < 0 || !node_name_ok(c->name) ||
 			    (enabled != 0 && enabled != 1) ||
-			    !desktop_layout_parse(layout_name, &c->layout, &pairs))
+			    !desktop_layout_parse(layout_name, &c->layout, &pairs) ||
+			    (c->layout == DESKTOP_NONE && enabled))
 				return -1;
+			bool mono = c->layout == DESKTOP_MONO;
 			cursor = line + off;
 			c->source = false;
 			c->link = false;
 			c->aggregate = true;
 			c->playback_enabled = enabled;
-			c->n_channels = pairs * 2;
+			c->n_channels = mono ? 1 : pairs * 2;
 			for (unsigned int pair = 0; pair < pairs; pair++) {
 				for (int mode = 0; mode < 3; mode++) {
 					int left, right;
 					if (!desktop_map_value(&cursor, &left) ||
 					    !desktop_map_value(&cursor, &right) ||
-					    (left < 0) != (right < 0) || (mode == 0 && left < 0))
+					    (mono ? right >= 0 : (left < 0) != (right < 0)) ||
+					    (mode == 0 && left < 0))
 						return -1;
 					c->desktop_chan[mode][2 * pair] = (int8_t)left;
-					c->desktop_chan[mode][2 * pair + 1] = (int8_t)right;
+					if (!mono)
+						c->desktop_chan[mode][2 * pair + 1] = (int8_t)right;
 				}
 			}
 			desc = cursor + strspn(cursor, " \t");
@@ -1337,6 +1347,7 @@ static const char *desktop_channel_position(const struct pw_node_cfg *cfg, unsig
 	};
 
 	switch (cfg->layout) {
+	case DESKTOP_MONO: return "MONO";
 	case DESKTOP_STEREO: return stereo[channel];
 	case DESKTOP_QUAD: return quad[channel];
 	case DESKTOP_51: return five_one[channel];

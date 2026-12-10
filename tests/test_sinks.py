@@ -425,5 +425,40 @@ class PipeWireErrorMessageTest(unittest.TestCase):
                          "Not changed: pw-metadata did not answer")
 
 
+
+class MonoAndInputOnlyTest(unittest.TestCase):
+    dig = DEVICES["digiface"]
+
+    def test_a_mono_output_is_one_channel_and_may_be_odd(self):
+        mono = sinks.new_endpoint("Talk", "mono", [3])
+        stereo = sinks.new_endpoint("Desktop", "stereo", [2])
+        self.assertEqual(sinks.endpoint_channels(mono), (3,))
+        checked = sinks.checked_endpoints([stereo, mono], self.dig)
+        self.assertEqual([e["name"] for e in checked], ["Desktop"])   # 3 is in pair 3/4
+        checked = sinks.checked_endpoints([dict(stereo, pairs=[0]), mono], self.dig)
+        self.assertEqual(len(checked), 2)
+        text = sinks.file_text([], self.dig, desktop_endpoints=checked)
+        node = sinks.playback_node_name(mono, self.dig)
+        self.assertIn(f"sink-device {node} mono 3 -1 ", text)
+        self.assertEqual(sinks.active_playback_pairs(checked), [0, 2])
+        self.assertEqual(sinks.checked_endpoints([dict(mono, pairs=[3, 4])], self.dig), [])
+
+    def test_an_input_only_device_writes_only_its_source(self):
+        mic = sinks.new_endpoint("Mic", sinks.NO_OUTPUT, [],
+                                 inputs=[{"ch": 15, "stereo": False}])
+        checked = sinks.checked_endpoints([mic], self.dig)
+        self.assertEqual(checked[0]["layout"], sinks.NO_OUTPUT)
+        text = sinks.file_text([], self.dig, desktop_endpoints=checked)
+        node = sinks.playback_node_name(mic, self.dig)
+        self.assertIn(f"duplex-device {node} none 0 Mic\n", text)
+        self.assertIn(f"source-device {node} ofm_in_16 ", text)
+        self.assertNotIn("sink-device", text)
+        self.assertEqual(sinks.active_playback_pairs(checked), [])
+        self.assertEqual(sinks.endpoint_channels(checked[0]), ())
+        # with no inputs left it is nothing, and it may not claim output pairs
+        self.assertEqual(sinks.checked_endpoints([dict(mic, inputs=[])], self.dig), [])
+        self.assertEqual(sinks.checked_endpoints([dict(mic, pairs=[0])], self.dig), [])
+
+
 if __name__ == "__main__":
     unittest.main()

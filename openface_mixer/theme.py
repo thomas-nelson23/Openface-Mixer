@@ -282,14 +282,13 @@ def compact_boxes(panel):
         lay = box.layout()
         if lay is None:
             continue
-        lay.setContentsMargins(px(14), px(2), px(14),
-                               px(8) if box.objectName() == "desktopAudio" else px(14))
+        lay.setContentsMargins(px(14), px(2), px(14), px(14))
         if isinstance(lay, QGridLayout):
             lay.setHorizontalSpacing(px(6))
             if box.objectName() == "ports":
                 lay.setVerticalSpacing(px(2))
             else:
-                lay.setVerticalSpacing(px(2) if box.objectName() == "desktopAudio" else px(4))
+                lay.setVerticalSpacing(px(4))
                 lay.setColumnMinimumWidth(0, px(96))   # values line up across the sections
         else:
             lay.setSpacing(px(4))
@@ -424,6 +423,25 @@ def stylesheet():
         QGroupBox QComboBox::drop-down {{ width:{p(12)}px; }}
         QGroupBox#ports QLabel, QGroupBox#ports QComboBox {{ font-size:{p(10)}px; }}
         QGroupBox#ports QComboBox {{ padding:{p(1)}px {p(1)}px {p(1)}px {p(6)}px; }}
+        /* Desktop Audio: a card per device, edited in place */
+        QFrame#deviceCard {{ background:rgba(4,12,18,0.55); border:1px solid {HAIR};
+                            border-radius:{p(8)}px; }}
+        QFrame#deviceCard:hover {{ border-color:{HAIR_STRONG}; }}
+        QFrame#deviceCard[off="true"] QLineEdit#deviceName {{ color:{MUTED}; }}
+        QLineEdit#deviceName {{ background:transparent; border:1px solid transparent;
+                               font-weight:600; padding:{p(2)}px {p(4)}px; }}
+        QLineEdit#deviceName:hover {{ border-color:{HAIR}; }}
+        QLineEdit#deviceName:focus {{ border-color:rgba(42,212,255,0.5);
+                                     background:rgba(255,255,255,0.035); }}
+        QToolButton#removeDevice {{ background:transparent; border:none; color:{d};
+                                   font-size:{p(14)}px; padding:0; border-radius:{p(4)}px;
+                                   min-width:{p(20)}px; min-height:{p(20)}px; }}
+        QToolButton#removeDevice:hover {{ color:{r}; background:rgba(255,42,79,0.08); }}
+        QPushButton#addChannel {{ border:none; color:{d}; padding:{p(1)}px {p(2)}px;
+                                 font-size:{p(10)}px; }}
+        QPushButton#addChannel:hover {{ color:{c}; }}
+        QPushButton#addDevice {{ color:{c}; border-color:rgba(42,212,255,0.35); }}
+        QPushButton#addDevice:hover {{ background:rgba(42,212,255,0.08); border-color:{c}; }}
         QCheckBox {{ spacing:{p(6)}px; }}
         QCheckBox::indicator {{ width:{p(12)}px; height:{p(12)}px; border:1px solid {HAIR_STRONG};
                                border-radius:{p(3)}px; background:rgba(255,255,255,0.035); }}
