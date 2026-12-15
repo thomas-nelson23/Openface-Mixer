@@ -1075,6 +1075,9 @@ class MainWindow(QMainWindow):
             self.st["names"][strip.key] = name
         else:
             self.st["names"].pop(strip.key, None)
+        i = sinks.at_strip(self.st["sinks"], strip.kind, strip.channels)
+        if i is not None and sinks.typed(name):     # the desktop output or input on it too
+            self.st["sinks"][i]["name"] = sinks.typed(name)
         if name and not self.st["custom_names"]:
             self.settings.names_box.setChecked(True)   # show the name just given (rebuilds)
         else:
@@ -1209,6 +1212,8 @@ class MainWindow(QMainWindow):
                                           sinks.PREFIX + " ") else old)
         if name:
             entry["name"] = name
+            self.st["names"][sinks.strip_key(entry)] = name     # the strip that carries it too
+            self.rebuild_all()
             self.save()
 
     def remove_desktop(self, i):
