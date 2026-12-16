@@ -90,6 +90,23 @@ class DesktopMenuTest(WindowCase):
         self.assertEqual(self.reload.call_count, 5)
         self.assertEqual(self.menu(first), ["Add desktop output…"])
 
+    def test_the_strip_and_its_desktop_output_share_a_name(self):
+        w = self.w
+        w.st["names"] = {}          # the window is shared: other tests named strips
+        third = self.strip(w.row_play, 3)
+        self.menu(third, "Add desktop output", ("Music", True))
+        self.menu(third, "Rename desktop output", ("Game", True))
+        self.assertEqual(w.st["names"][third.key], "Game")
+        self.menu(self.strip(w.row_play, 3), "Rename…", ("Taiko", True))
+        self.settle()
+        w.save()
+        self.assertEqual(self.conf()[-1],
+                         "sink openface_mixer_play_3_4 2 3 2 3 2 3 Openface Taiko")
+        self.menu(self.strip(w.row_play, 3), "Rename…", ("", True))   # back to the standard name
+        self.assertEqual(w.st["sinks"][-1]["name"], "Taiko")
+        self.menu(self.strip(w.row_play, 5), "Rename…", ("Spare", True))   # no output there
+        self.assertEqual(w.st["sinks"][-1]["name"], "Taiko")
+
     def test_cancel_or_an_empty_name_changes_nothing(self):
         third = self.strip(self.w.row_play, 3)
         for answer in (("Music", False), (' "" \t', True)):

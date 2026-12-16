@@ -93,6 +93,25 @@ def find(lst, kind, chans):
                  if e["kind"] == kind and set(channels(e)) & set(chans)), None)
 
 
+def at_strip(lst, kind, chans):
+    """The index of the desktop output on a playback strip, or of the input on an input strip,
+    with these channels; None if there is none. It shares the strip's name."""
+    if kind not in ("play", "in"):
+        return None
+    return find(lst, "sink" if kind == "play" else "source", chans)
+
+
+def strip_key(entry):
+    """The key of the strip that carries the entry (model.strip_key)."""
+    return f"{kind_of(entry)}:{entry['ch']}"
+
+
+def typed(name):
+    """A strip's name as the entry takes it: without the prefix and fit for the engine."""
+    name = name.strip()
+    return clean_name(name[len(PREFIX) + 1:] if name.startswith(PREFIX + " ") else name)
+
+
 def checked(lst, dev):
     """st["sinks"] as read from a file. Not a list: the default. An entry that is damaged, on
     channels the interface never has, or on a channel an earlier one has is left out."""

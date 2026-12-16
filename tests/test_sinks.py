@@ -59,6 +59,17 @@ class ListTest(unittest.TestCase):
         self.assertEqual(sinks.node_name(DEVICES["raydat"], sink(0)),
                          "openface_mixer_raydat_play_1_2")      # AES, not its first pair
 
+    def test_the_entry_on_a_strip(self):
+        lst = [sink(0, "Openface Mixer Playback"), sink(2), source(5)]
+        self.assertEqual(sinks.at_strip(lst, "play", [3]), 1)      # a mono strip of the pair
+        self.assertEqual(sinks.at_strip(lst, "in", [4, 5]), 2)
+        self.assertIsNone(sinks.at_strip(lst, "play", [5]))
+        self.assertIsNone(sinks.at_strip(lst, "in", [2]))          # a sink is no input
+        self.assertIsNone(sinks.at_strip(lst, "out", [5]))         # outputs have none
+        self.assertEqual((sinks.strip_key(lst[1]), sinks.strip_key(lst[2])), ("play:2", "in:5"))
+        self.assertEqual(sinks.typed(' Openface "Taiko" '), "Taiko")
+        self.assertEqual(sinks.typed("Openface"), "Openface")
+
     def test_descriptions_and_typed_names(self):
         self.assertEqual(sinks.description("Music"), "Openface Music")
         self.assertEqual(sinks.description("Openface Mixer Playback"), "Openface Mixer Playback")
