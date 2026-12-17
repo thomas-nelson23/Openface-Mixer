@@ -215,6 +215,21 @@ class ListTest(unittest.TestCase):
         migrated = sinks.migrate_playback([0, 2, 4, 6, 8], self.dig)
         self.assertEqual(sinks.active_playback_pairs(migrated), [0, 2, 4, 6, 8])
 
+    def test_a_device_on_one_strip_shares_its_name(self):
+        from openface_mixer.model import default_state
+        stereo = default_state()["stereo"]          # playback linked in pairs, inputs not
+        new = sinks.new_endpoint
+        music = new("Music", "stereo", [2])
+        mic = new("Mic", sinks.NO_OUTPUT, [], inputs=[{"ch": 5, "stereo": False}])
+        self.assertEqual(sinks.strip_of(music, stereo), "play:2")
+        self.assertEqual(sinks.strip_of(mic, stereo), "in:5")
+        for other in (new("Movies", "5.1", [0, 2, 4]), new("Half", "mono", [3]),
+                      new("Duplex", "stereo", [2], inputs=mic["inputs"])):
+            self.assertIsNone(sinks.strip_of(other, stereo), other["name"])
+        unlinked = {"play": [False] * len(stereo["play"]), "in": stereo["in"]}
+        self.assertEqual(sinks.strip_of(new("Left", "mono", [3]), unlinked), "play:3")
+        self.assertIsNone(sinks.strip_of(music, unlinked))                 # two mono strips
+
     def test_existing_renamed_playback_sink_stays_virtual_only(self):
         entries = sinks.checked([source(2), sink(0, "Renamed")], self.dig)
         self.assertTrue(entries[1]["primary"])
