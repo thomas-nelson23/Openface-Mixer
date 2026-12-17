@@ -71,7 +71,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_NAME} — {dev.name}")
         self.engine = Engine(dev)
         self.engine.exit_when_idle(False)
-        self._login_start = None
+        self._login_start = None           # True once the engine's login start was asked for
+        self._desktop_selected = False     # desktop devices are set up (sync_sinks)
+        self._hw_seen = False              # the interface was there at some point in this run
         self.hw = Hardware(dev.alsa_card)
         self.ui_scale = load_ui_scale()    # applied by main() through theme.apply_theme
         self.st, problem = load_state(dev)
@@ -2719,10 +2721,17 @@ class MainWindow(QMainWindow):
             self.engine.reload_sinks()
         selected = bool(sinks.active_playback_pairs(self.st["desktop_endpoints"]) or
                         sinks.active_capture_ports(self.st["desktop_endpoints"]))
-        if selected != self._login_start:
-            error = self.engine.set_login_start(selected)
-            self._login_start = selected
-            if error:
+        self._desktop_selected = selected
+        self.sync_login_start()
+
+    def sync_login_start(self):
+        """Have the engine start at every login once the interface has been seen, so its mix is
+        restored without opening this window, or when there are desktop devices to make. It is
+        never switched off from here: a mix with no desktop devices still needs restoring."""
+        if (self._desktop_selected or self._hw_seen) and not self._login_start:
+            error = self.engine.set_login_start(True)
+            self._login_start = True
+            if error and self.engine.has_service():     # run from a checkout: nothing to enable
                 self.notify(error, stay=True)
 
     def poll_pw_clock(self):
@@ -2846,6 +2855,9 @@ class MainWindow(QMainWindow):
                 self.rebuild_all()
         self.status.setText(txt)
         active = s is not None and s["hw"] == "active"
+        if active and not self._hw_seen:
+            self._hw_seen = True
+            self.sync_login_start()     # the interface is there: restore its mix at every login
         self._hw_active = active
         if self.dev.family == "latter":
             if active and self.dev.bus == "FireWire":
@@ -3051,6 +3063,8 @@ def run(app, dev, background, show):
                     w._start_timer.stop()
                     w.start_engine()
                 error = w.engine_error
+            elif w._hw_seen:
+                error = None        # the engine stays: it holds the interface's mix
             else:
                 error = w.engine.exit_when_idle(True)
             if error:

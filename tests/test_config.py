@@ -159,17 +159,49 @@ class StateFileTest(unittest.TestCase):
         self.assertEqual(list(self.dir.iterdir()), [])
         self.usable(st)
 
-    def test_no_desktop_device_is_created_for_any_interface(self):
+    def test_a_new_mix_has_the_one_desktop_output_every_interface_had(self):
         for key in ("digiface", "raydat"):
-            st, _ = config.load_state(DEVICES[key])
-            self.assertEqual(st["desktop_endpoints"], [], key)
+            dev = DEVICES[key]
+            st, _ = config.load_state(dev)
+            self.assertEqual([(e["name"], e["layout"], e["pairs"], e["enabled"], e["inputs"])
+                              for e in st["desktop_endpoints"]],
+                             [(sinks.default_list(dev)[0]["name"], "stereo",
+                               [sinks.default_pair(dev)], True, [])], key)
 
-    def test_existing_state_without_desktop_audio_stays_off(self):
-        self.path.write_text(saved(good_state()))
+    def test_a_mix_from_before_desktop_audio_keeps_its_sinks_and_sources(self):
+        """What an upgrade from 0.4.0 finds: st["sinks"], and no desktop devices yet."""
+        dev = DEVICES["digiface"]
+        old = good_state()
+        old.pop("desktop_endpoints", None)
+        old["sinks"] = sinks.default_list(dev) + [
+            {"kind": "sink", "ch": 2, "stereo": True, "name": "Music"},
+            {"kind": "source", "ch": 15, "stereo": False, "name": "Mic"},
+            {"kind": "source", "ch": 0, "stereo": True, "name": "Line"}]
+        self.path.write_text(saved(old))
         st, problem = config.load_state()
         self.assertIsNone(problem)
-        self.assertEqual(st["desktop_endpoints"], [])
-        self.assertEqual(sinks.active_capture_ports(st["desktop_endpoints"]), [])
+        devices = st["desktop_endpoints"]
+        self.assertEqual([(e["name"], e["layout"], e["pairs"], e["inputs"]) for e in devices], [
+            ("Openface Mixer Playback", "stereo", [0], []),
+            ("Music", "stereo", [2], []),
+            ("Mic", "none", [], [{"ch": 15, "stereo": False}]),
+            ("Line", "none", [], [{"ch": 0, "stereo": True}])])
+        # the outputs keep the node names the desktop knows them by
+        self.assertEqual([sinks.playback_node_name(e, dev) for e in devices[:2]],
+                         ["openface_mixer_playback", "openface_mixer_play_3_4"])
+        text = sinks.file_text(st["sinks"], dev, desktop_endpoints=devices)
+        self.assertIn("sink-device openface_mixer_playback stereo 0 1 0 1 0 1 "
+                      "Openface Mixer Playback\n", text)
+        self.assertIn("ofm:Mic Input AD2 8\n", text)
+        # saved and read again, they are the same devices: nothing is converted twice
+        config.save_state(st)
+        self.assertEqual(config.load_state()[0]["desktop_endpoints"], devices)
+
+    def test_desktop_devices_that_were_all_removed_stay_removed(self):
+        st = good_state()
+        st["desktop_endpoints"] = []
+        self.path.write_text(saved(st))
+        self.assertEqual(config.load_state()[0]["desktop_endpoints"], [])
 
     def test_round_trip(self):
         st = good_state()
@@ -271,7 +303,8 @@ class DeviceStateTest(unittest.TestCase):
                 self.assertIsNone(problem)
                 both = dev.all_channels("play") & dev.all_channels("out")
                 self.assertEqual(self.routes(st), {("play", c, c) for c in both})
-                self.assertEqual(st["desktop_endpoints"], [])
+                self.assertEqual([e["pairs"] for e in st["desktop_endpoints"]],
+                                 [[sinks.default_pair(dev)]])
                 config.matrix_file_bytes(st, dev)
 
     def test_sends_on_channels_the_interface_lacks_are_cleared(self):

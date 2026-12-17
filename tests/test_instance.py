@@ -105,6 +105,7 @@ class FakeWindow:
         self.shown, self.switch_to, self.reopen_geometry = False, None, None
         self._scale_reopen = False
         self.st = {"desktop_endpoints": []}
+        self._hw_seen = False
         self._start_timer = mock.Mock()
         self._start_timer.isActive.return_value = False
         self.engine_error = None
@@ -127,7 +128,7 @@ class FakeWindow:
 @unittest.skipUnless(QApplication, "needs PySide6")
 class RunTest(unittest.TestCase):
     def run_windows(self, background, show, switches, running=(), selected=(), restarting=(),
-                    captured=()):
+                    captured=(), seen=()):
         """Run app.run() with each app.exec() ending in the next of switches (a device key the
         window asked for, or None to quit). running: devices that have a window elsewhere.
         Returns (exit code, [(device, background, shown)] of the windows made)."""
@@ -146,6 +147,7 @@ class RunTest(unittest.TestCase):
                     "id": "capture", "name": "Capture", "layout": "stereo", "pairs": [2],
                     "enabled": False, "inputs": [{"ch": 0, "stereo": False}],
                 })
+            windows[-1]._hw_seen = dev.key in seen
             windows[-1]._start_timer.isActive.return_value = dev.key in restarting
             return windows[-1]
 
@@ -165,7 +167,7 @@ class RunTest(unittest.TestCase):
             from openface_mixer import sinks
             assigned = (bool(sinks.active_playback_pairs(w.st["desktop_endpoints"])) or
                         bool(sinks.active_capture_ports(w.st["desktop_endpoints"])))
-            if w.switch_to == w.dev.key or assigned:
+            if w.switch_to == w.dev.key or assigned or w._hw_seen:
                 w.engine.exit_when_idle.assert_not_called()
             else:
                 w.engine.exit_when_idle.assert_called_once_with(True)
@@ -233,6 +235,11 @@ class RunTest(unittest.TestCase):
 
     def test_capture_alone_keeps_engine_on_quit(self):
         self.run_windows(False, True, [None], captured=("digiface",), restarting=("digiface",))
+
+    def test_the_engine_of_an_interface_that_was_there_keeps_running_after_the_window(self):
+        """It holds the mix; only an engine that never found its interface leaves with us."""
+        self.run_windows(False, True, [None], seen=("digiface",))
+        self.run_windows(False, True, ["ff802", None], seen=("ff802",))
 
 
 @unittest.skipUnless(QApplication, "needs PySide6")

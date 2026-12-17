@@ -53,6 +53,8 @@ class MixWindowTest(unittest.TestCase):
             mock.patch.multiple(
                 app.MainWindow, poll_hw=lambda self: None, poll_profile=lambda self: None,
                 poll_pw_clock=lambda self: None, ensure_engine=lambda self: None),
+            # the first desktop output is there from the start: no pactl for its volume here
+            mock.patch.object(app.DesktopVolume, "watch", lambda self, names: None),
             mock.patch.object(app.QMessageBox, "warning", self.warning),
             mock.patch.object(app, "ask", self.ask),
             mock.patch.object(app.QFileDialog, "getOpenFileName", self.open_name),

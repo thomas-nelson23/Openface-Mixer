@@ -124,7 +124,10 @@ def ready_state(st, dev=DEFAULT):
     dev.upgrade_settings(st)
     st["sinks"] = sinks.checked(st.get("sinks"), dev)
     if not isinstance(st.get("desktop_endpoints"), list):
-        st["desktop_endpoints"] = sinks.migrate_playback(st.get("desktop_playback"), dev)
+        if st.get("desktop_playback") or st.get("desktop_capture"):     # an earlier preview's
+            st["desktop_endpoints"] = sinks.migrate_playback(st.get("desktop_playback"), dev)
+        else:   # a mix from before Desktop Audio, or a new one: the sinks and sources it had
+            st["desktop_endpoints"] = sinks.migrate_sinks(st.get("sinks"), dev)
     legacy_capture = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
     if legacy_capture and not any(isinstance(endpoint, dict) and "inputs" in endpoint
                                   for endpoint in st["desktop_endpoints"]):

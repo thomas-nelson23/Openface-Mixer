@@ -28,6 +28,7 @@ LAYOUTS = {
     "Cube": ("cube", 4),
 }
 LAYOUT_NAMES = {layout: name for name, (layout, _pairs) in LAYOUTS.items()}
+NODE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,48}")  # what the engine takes as a node name
 NO_OUTPUT = "none"      # an input-only device: a microphone for the desktop, no playback
 LAYOUT_PAIR_LABELS = {
     "mono": ("Mono",),
@@ -141,7 +142,7 @@ def checked_endpoints(endpoints, dev):
     """Valid per-interface duplex desktop devices, in saved order."""
     if not isinstance(endpoints, list):
         return []
-    result, ids, assigned, capture_ids = [], set(), set(), set()
+    result, ids, assigned, capture_ids, nodes = [], set(), set(), set(), set()
     for endpoint in endpoints[:MAX_DESKTOP_ENDPOINTS]:
         if not isinstance(endpoint, dict):
             continue
@@ -174,8 +175,13 @@ def checked_endpoints(endpoints, dev):
             assigned.update(used)
         capture_ids.update(capture_identity(port) for port in inputs)
         ids.add(identity)
-        result.append({"id": identity, "name": name, "layout": code,
-                       "pairs": list(pairs), "enabled": endpoint["enabled"], "inputs": inputs})
+        checked_endpoint = {"id": identity, "name": name, "layout": code, "pairs": list(pairs),
+                            "enabled": endpoint["enabled"], "inputs": inputs}
+        node = endpoint.get("node")     # the node name of the sink this device once was
+        if isinstance(node, str) and NODE_NAME.fullmatch(node) and node not in nodes:
+            nodes.add(node)
+            checked_endpoint["node"] = node
+        result.append(checked_endpoint)
     return result
 
 
@@ -197,7 +203,31 @@ def active_capture_ports(endpoints):
 
 
 def playback_node_name(endpoint, dev):
-    return f"ofm_sink_{endpoint['id']}_{dev.key}"
+    """The device's PipeWire node name. A device carried over from an older version keeps the
+    name its sink had ("node"), so the desktop still has it as the chosen output."""
+    return endpoint.get("node") or f"ofm_sink_{endpoint['id']}_{dev.key}"
+
+
+def migrate_sinks(lst, dev):
+    """The desktop devices for a mix saved before there were any: one stereo output for each
+    sink of st["sinks"] and one input-only device for each source, with their names. For a
+    mix that never had the list, that is the one playback sink every interface had."""
+    endpoints = []
+    stereo_pairs = set(playback_pairs(dev))
+    for entry in checked(lst, dev):
+        ch = entry["ch"]
+        if entry["kind"] == "sink":
+            if ch not in stereo_pairs:
+                continue
+            endpoint = new_endpoint(entry["name"], "stereo", [ch])
+            endpoint["id"] = f"sink_{ch + 1}"
+            endpoint["node"] = node_name(dev, entry)
+        else:
+            endpoint = new_endpoint(entry["name"], NO_OUTPUT, [],
+                                    inputs=[{"ch": ch, "stereo": entry["stereo"]}])
+            endpoint["id"] = f"source_{ch + 1}{'s' if entry['stereo'] else ''}"
+        endpoints.append(endpoint)
+    return endpoints
 
 
 def migrate_playback(channels, dev):
@@ -386,12 +416,10 @@ def file_text(lst, dev, playback_ports=None, capture_ports=None, desktop_endpoin
                 lines.append(f"sink-device {node} {endpoint['layout']} "
                              f"{' '.join(values)} {endpoint['name']}")
             for port in endpoint["inputs"]:
-                identity, stereo = capture_identity(port), port["stereo"]
-                ch = identity // 2
-                label = (dev.pair_label("in", ch, 1) if stereo else
-                         dev.chan_label("in", ch, 1))
+                # the label is the interface input itself; the identity (the node name and gain
+                # slot) is another channel's when two devices record the same input
                 entry = {"kind": "source", **port, "name": clean_name(
-                    f"{endpoint['name']} Input {label}")}
+                    f"{endpoint['name']} Input {input_label(dev, port)}")}
                 pcm = " ".join(f"{a} {b}" for a, b in pcm_map(dev, entry))
                 lines.append(f"source-device {playback_node_name(endpoint, dev)} "
                              f"{node_name(dev, entry)} {pcm} {description(entry['name'])}")
