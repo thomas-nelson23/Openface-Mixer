@@ -433,32 +433,6 @@ make help     # list all targets
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first.
 Hardware notes are in [docs/HARDWARE.md](docs/HARDWARE.md).
 
-### Standalone routing prototype
-
-The earlier standalone prototype is separate from the integrated engine routing block. It
-requires JACK development files and a running JACK server, such as PipeWire's JACK
-compatibility layer. The isolated test also needs `pipewire`, `wireplumber`, `dbus-daemon`,
-and `pw-cat`. Build and run it from the checkout:
-
-```sh
-make routing-prototype
-./engine/openface-routing-prototype        # two capture and playback channels
-./engine/openface-routing-prototype 8      # eight channels in each direction
-make test-routing-prototype               # isolated PipeWire signal-path test
-```
-
-In qpwgraph, `ofm-routing-prototype` is one block with separate capture and playback paths.
-For each numbered channel, connect:
-
-- Hardware capture output → `hardware_capture_in_N` → `capture_out_N` → application input.
-- Application output → `playback_in_N` → `hardware_playback_out_N` → hardware playback input.
-
-The prototype forwards each pair internally. It starts with no connections and does not
-change the hardware mixer or existing Desktop Audio devices. Connections are manual and
-disappear when it exits; it does not yet expose GNOME devices, restore routes, or integrate
-with Openface's settings. Avoid wiring an output back into its own input, which can create
-feedback. Stop it with Ctrl-C.
-
 ## Status and limitations
 
 See [hardware status and unsupported interfaces](docs/HARDWARE.md#status-and-limitations).

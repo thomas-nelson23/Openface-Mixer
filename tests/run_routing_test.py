@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the prototype on a private PipeWire server, without hardware."""
+"""Exercise the engine's desktop routing on a private PipeWire server, without hardware."""
 
 import json
 import os
@@ -14,7 +14,6 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PROTOTYPE = ROOT / "engine" / "openface-routing-prototype"
 
 
 def stop(process):
@@ -29,43 +28,6 @@ def stop(process):
 
 def graph(env):
     return json.loads(subprocess.check_output(["pw-dump"], env=env))
-
-
-def prototype_nodes(objects):
-    return [
-        obj for obj in objects
-        if obj.get("type") == "PipeWire:Interface:Node"
-        and obj.get("info", {}).get("props", {}).get("node.name")
-        == "ofm-routing-prototype"
-    ]
-
-
-def wait_for_ports(process, env, channels):
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError("Prototype exited before exposing its ports")
-        objects = graph(env)
-        nodes = prototype_nodes(objects)
-        if len(nodes) == 1:
-            ports = [
-                obj["info"]["props"] for obj in objects
-                if obj.get("type") == "PipeWire:Interface:Port"
-                and obj.get("info", {}).get("props", {}).get("node.id") == nodes[0]["id"]
-            ]
-            expected = {
-                (f"{name}_{channel}", direction)
-                for channel in range(1, channels + 1)
-                for name, direction in (
-                    ("hardware_capture_in", "in"), ("capture_out", "out"),
-                    ("playback_in", "in"), ("hardware_playback_out", "out"),
-                )
-            }
-            actual = {(port["port.name"], port["port.direction"]) for port in ports}
-            if len(ports) == len(expected) and actual == expected:
-                return objects
-        time.sleep(0.05)
-    raise RuntimeError(f"Expected one prototype node with {channels * 4} named ports")
 
 
 def wait_for_engine_node(process, env, port_count):
@@ -419,22 +381,8 @@ def main():
         (config.parent / "capture-levels.conf").write_text(
             "test_input 0 0.5\ntest_mono 1 0.25\n"
         )
-        for value in ("0", "33", "invalid"):
-            result = subprocess.run(
-                [str(PROTOTYPE), value], env=env, capture_output=True, text=True
-            )
-            if result.returncode != 2 or "Channels must be" not in result.stderr:
-                raise RuntimeError(f"Prototype accepted invalid channel count {value!r}")
         flags = subprocess.check_output(
             ["pkg-config", "--cflags", "--libs", "jack"], text=True
-        )
-        tester = runtime / "test-routing"
-        subprocess.run(
-            shlex.split(os.environ.get("CC", "cc"))
-            + ["-std=gnu11", "-Wall", "-Wextra", "-o", str(tester),
-               str(ROOT / "tests" / "test_routing_prototype.c")]
-            + shlex.split(flags),
-            check=True,
         )
         engine_flags = subprocess.check_output(
             ["pkg-config", "--cflags", "--libs", "libpipewire-0.3", "libusb-1.0"], text=True
@@ -461,7 +409,6 @@ def main():
         with (runtime / "pipewire.log").open("w+") as log, \
                 (runtime / "engine.log").open("w+") as engine_log:
             server = subprocess.Popen(["pipewire"], env=env, stdout=log, stderr=log)
-            prototype = None
             engine = None
             try:
                 deadline = time.monotonic() + 10
@@ -472,27 +419,6 @@ def main():
                         raise RuntimeError(f"Private PipeWire server did not start:\n{log.read()}")
                     time.sleep(0.05)
 
-                prototype = subprocess.Popen([str(PROTOTYPE)], env=env)
-                objects = wait_for_ports(prototype, env, 2)
-                links = [obj for obj in objects if obj.get("type") == "PipeWire:Interface:Link"]
-                if links:
-                    raise RuntimeError("Prototype unexpectedly created automatic links")
-                subprocess.run([str(tester)], env=env, check=True, timeout=15)
-                subprocess.run([str(tester), "--duplex"], env=env, check=True, timeout=15)
-                print("Verified one node, eight ports, and no automatic links")
-
-                stop(prototype)
-                deadline = time.monotonic() + 10
-                while prototype_nodes(graph(env)):
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("Prototype node did not disappear after exit")
-                    time.sleep(0.05)
-                prototype = subprocess.Popen([str(PROTOTYPE), "32"], env=env)
-                wait_for_ports(prototype, env, 32)
-                print("Verified all 128 ports at the 32-channel limit")
-
-                stop(prototype)
-                prototype = None
                 engine = subprocess.Popen([str(test_engine)], env=env, stderr=engine_log)
                 node_id = wait_for_engine_node(engine, env, 10)
                 wait_for_desktop_devices(engine, env, {("ofm", "Audio/Sink"),
@@ -579,16 +505,7 @@ def main():
                 engine_output = engine_log.read()
                 if "link-factory: unknown " in engine_output:
                     raise RuntimeError(f"Link requests raced with disconnect:\n{engine_output}")
-
-                prototype = subprocess.Popen([str(PROTOTYPE)], env=env)
-                wait_for_ports(prototype, env, 2)
-                stop(server)
-                if prototype.wait(timeout=5) != 0:
-                    raise RuntimeError("Prototype did not exit cleanly after server shutdown")
-                print("Verified shutdown when the private PipeWire server stops")
             finally:
-                if prototype is not None:
-                    stop(prototype)
                 if engine is not None:
                     stop(engine)
                 stop(server)
