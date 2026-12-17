@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from tests.run_routing_prototype_test import graph, stop
+from tests.run_routing_test import graph, stop
 
 
 ROOT = Path(__file__).resolve().parent.parent

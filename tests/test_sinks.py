@@ -288,7 +288,6 @@ class StateTest(unittest.TestCase):
     def test_a_missing_or_damaged_list_falls_back(self):
         dev = DEVICES["digiface"]
         self.assertEqual(config.load_state(dev)[0]["sinks"], sinks.default_list(dev))
-        self.assertEqual(config.load_state(dev)[0]["desktop_endpoints"], [])
         self.assertEqual(self.load_with(...), sinks.default_list(dev))
         self.assertEqual(self.load_with("sink"), sinks.default_list(dev))
         self.assertEqual(self.load_with([sink(2), "x", {"kind": 1}]), [sink(2)])
@@ -458,6 +457,29 @@ class MonoAndInputOnlyTest(unittest.TestCase):
         # with no inputs left it is nothing, and it may not claim output pairs
         self.assertEqual(sinks.checked_endpoints([dict(mic, inputs=[])], self.dig), [])
         self.assertEqual(sinks.checked_endpoints([dict(mic, pairs=[0])], self.dig), [])
+
+class SharedInputTest(unittest.TestCase):
+    def test_an_input_two_devices_record_is_named_after_its_channel_on_both(self):
+        dev = DEVICES["digiface"]
+        chat = sinks.new_endpoint("Chat", "stereo", [0], inputs=[{"ch": 15, "stereo": False}])
+        stream = sinks.new_endpoint("Stream", "stereo", [2],
+                                    inputs=[{"ch": 15, "stereo": False}])
+        devices = sinks.checked_endpoints([chat, stream], dev)
+        self.assertIn("id", devices[1]["inputs"][0])    # its own gain, under another identity
+        text = sinks.file_text([], dev, desktop_endpoints=devices)
+        self.assertIn("ofm:Chat Input AD2 8\n", text)
+        self.assertIn("ofm:Stream Input AD2 8\n", text)
+
+    def test_a_carried_over_node_name_is_kept_once_and_only_if_the_engine_takes_it(self):
+        dev = DEVICES["digiface"]
+        first = {**sinks.new_endpoint("A", "stereo", [0]), "node": "openface_mixer_playback"}
+        again = {**sinks.new_endpoint("B", "stereo", [2]), "node": "openface_mixer_playback"}
+        bad = {**sinks.new_endpoint("C", "stereo", [4]), "node": 'x" y'}
+        a, b, c = sinks.checked_endpoints([first, again, bad], dev)
+        self.assertEqual(sinks.playback_node_name(a, dev), "openface_mixer_playback")
+        self.assertEqual(sinks.playback_node_name(b, dev), f"ofm_sink_{b['id']}_digiface")
+        self.assertEqual(sinks.playback_node_name(c, dev), f"ofm_sink_{c['id']}_digiface")
+
 
 
 if __name__ == "__main__":

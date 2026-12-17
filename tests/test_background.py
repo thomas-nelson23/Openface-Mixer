@@ -197,31 +197,49 @@ class EngineStartTest(WindowCase):
         self.start.assert_not_called()
         self.stop.assert_not_called()
 
-    def test_desktop_selections_control_login_startup(self):
+    def login_calls(self, steps):
+        """The set_login_start() calls while steps(w) runs on a window that asked for none."""
         w = self.w
-        old_play = w.st["desktop_endpoints"]
-        self.addCleanup(w.st.__setitem__, "desktop_endpoints", old_play)
-        self.addCleanup(setattr, w, "_login_start", None)
-        w._login_start = None
+        old = w.st["desktop_endpoints"], w._login_start, w._hw_seen, w._desktop_selected
+        self.addCleanup(lambda: (w.st.__setitem__("desktop_endpoints", old[0]),
+                                 setattr(w, "_login_start", old[1]),
+                                 setattr(w, "_hw_seen", old[2]),
+                                 setattr(w, "_desktop_selected", old[3])))
+        w._login_start, w._hw_seen = None, False
         with mock.patch.object(w.engine, "set_login_start", return_value=None) as login:
-            w.st["desktop_endpoints"] = old_play
+            steps(w)
+        return login.call_args_list
+
+    def test_desktop_devices_start_the_engine_at_login_and_removing_them_leaves_it(self):
+        from openface_mixer import sinks
+
+        def steps(w):
+            w.st["desktop_endpoints"] = []
+            w.sync_sinks()                  # nothing to make, interface never seen: no call
+            w.st["desktop_endpoints"] = [sinks.new_endpoint(
+                "Capture only", "none", [], inputs=[{"ch": 0, "stereo": False}])]
             w.sync_sinks()
-            w.sync_sinks()
-            from openface_mixer import sinks
-            capture_only = sinks.new_endpoint(
-                "Capture only", "stereo", [0], enabled=False,
-                inputs=[{"ch": 0, "stereo": False}])
-            w.st["desktop_endpoints"] = [capture_only]
             w.sync_sinks()
             w.st["desktop_endpoints"] = []
+            w.sync_sinks()                  # the mix still wants restoring at the next login
+        self.assertEqual(self.login_calls(steps), [mock.call(True)])
+
+    def test_seeing_the_interface_starts_the_engine_at_login_without_desktop_devices(self):
+        def steps(w):
+            w.st["desktop_endpoints"] = []
             w.sync_sinks()
-        self.assertEqual(login.call_args_list, [mock.call(True), mock.call(False)])
+            w._hw_seen = True
+            w.sync_login_start()
+            w.sync_login_start()
+        self.assertEqual(self.login_calls(steps), [mock.call(True)])
 
     def test_login_start_failure_is_visible(self):
         w = self.w
-        self.addCleanup(setattr, w, "_login_start", None)
-        w._login_start = None
+        self.addCleanup(setattr, w, "_login_start", w._login_start)
+        self.addCleanup(setattr, w, "_hw_seen", w._hw_seen)
+        w._login_start, w._hw_seen = None, True
         with mock.patch.object(w.engine, "set_login_start", return_value="login failed"), \
+                mock.patch.object(w.engine, "has_service", return_value=True), \
                 mock.patch.object(w, "notify") as notify:
             w.sync_sinks()
         notify.assert_called_once_with("login failed", stay=True)

@@ -44,9 +44,9 @@ make install
 
 This installs to `~/.local` (or `make install PREFIX=/somewhere/else`), adds **Openface Mixer**
 to your app menu and installs the engine's user services. The services are started on demand by
-the app and enabled at login for devices with Desktop Audio selections. Installing an update
-restores services for existing selections; after a package upgrade, open each configured device
-in the app once to enable its service.
+the app and enabled at login once the app has seen the interface, so its mix is restored at
+every login. Installing an update restarts the engines that run or are enabled; after a
+package upgrade, open each configured device in the app once to enable its service.
 
 Remove it with `make uninstall` (with the same `PREFIX=` if you gave one). The udev rules belong
 to root, so it prints the one command that removes them. Mixes and presets stay.

@@ -65,12 +65,13 @@ of the engine is the same for all of them.
   restarts also remove them.
 - It runs as a systemd **user service**: `openface-mixer-engine` for the Digiface,
   `openface-mixer-engine@KEY` (`@ff802`, `@raydat` and so on) for the others. The GUI starts the
-  engine for the selected device when the app opens. After exit, enabled Desktop Audio devices
-  keep the engine and virtual devices available even without streams
-  or PipeWire; without
-  assigned ports it waits for external playback links to disappear before stopping. The GUI
-  enables the device's user service at login while Desktop Audio devices are enabled and disables
-  it when none are enabled; installation restores services for saved selections.
+  engine for the selected device when the app opens. After exit the engine stays, holding the
+  interface's mix and the Desktop Audio devices, with or without streams or PipeWire; only an
+  engine that never found its interface and has no desktop ports assigned is asked to leave
+  (it waits for external playback links to disappear first). The GUI enables the device's
+  user service at login once it has seen the interface, or when Desktop Audio devices are
+  enabled, and never disables it; installation restarts the engines that run or are enabled
+  and enables those with saved Desktop Audio devices.
   The units are ordered after PipeWire (`After=`)
   but neither require nor start it. At startup the engine loads the
   device's `matrix.bin` (gain matrix, output gains and device settings), which the GUI keeps up
