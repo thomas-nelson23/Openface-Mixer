@@ -2731,8 +2731,13 @@ class MainWindow(QMainWindow):
         if (self._desktop_selected or self._hw_seen) and not self._login_start:
             error = self.engine.set_login_start(True)
             self._login_start = True
-            if error and self.engine.has_service():     # run from a checkout: nothing to enable
-                self.notify(error, stay=True)
+            if error:
+                try:
+                    installed = self.engine.has_service()
+                except OSError:             # no systemctl at all
+                    installed = False
+                if installed:               # else run from a checkout: nothing to enable
+                    self.notify(error, stay=True)
 
     def poll_pw_clock(self):
         self.settings.read_pw_clock()   # PipeWire's rate and buffer may have changed meanwhile
