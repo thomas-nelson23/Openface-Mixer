@@ -89,8 +89,10 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   as two). Everything is edited in place on the tab; the tick on each card switches a device on
   or off (it keeps its settings), and × removes it. A device may play and record under one
   name (older setups made them that way): it shows in both lists, and × in one list removes
-  only that side. Each interface starts with no device, so nothing appears in your sound
-  settings until you add one. Devices and names are local to the interface and
+  only that side. Each interface starts with one stereo output, *Openface Mixer Playback*, on
+  its first playback pair; remove it or switch it off if you want nothing in your sound
+  settings. A mix from before Desktop Audio keeps the sinks and sources it had, as devices
+  with the same names. Devices and names are local to the interface and
   are not part of a workspace. Descriptions and ports are prefixed by the Openface Mixer device
   key (for example, `ufx3:`). Multiple physical units of the same model are not supported yet,
   so no numeric instance suffix is used.
@@ -115,11 +117,12 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   to 192 kHz and a buffer from 32 to 2048 frames.
 - **Several interfaces:** pick the device in the settings panel. Each has its own mix, presets
   and engine, so a Digiface and a Fireface can run side by side.
-- **Engine lifecycle:** the app starts the engine when it opens. After exit, it keeps running
-  whenever any Desktop Audio device is enabled, keeping it available without active streams.
-  Switch every Desktop Audio device off to disconnect them from the hardware. When a device is
-  on, the installed per-interface user service starts the engine at login and restores the
-  saved mix and Desktop Audio devices; disabling all devices disables login startup.
+- **Engine lifecycle:** the app starts the engine when it opens, and the engine keeps running
+  after the app exits, so the interface keeps its mix and the Desktop Audio devices stay
+  available. Once the app has seen the interface, the installed per-interface user service
+  starts the engine at every login and restores the saved mix and Desktop Audio devices, with
+  or without any device set up. Switch every Desktop Audio device off to disconnect them from
+  the hardware; the mix is still restored at login.
   Login startup requires the installed systemd user service. A source checkout still runs its own
   engine while the app is open; login uses the installed engine. Application routing links remain
   the responsibility of PipeWire or a graph manager such as qpwgraph. If login startup reports a

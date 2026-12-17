@@ -5,6 +5,18 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Upgrading keeps your desktop audio.** A mix from 0.4.0 comes over with its playback sink,
+  any further sinks and its sources as Desktop Audio devices under the same names, and the
+  outputs keep the names your desktop knows them by, so the chosen output device stays chosen.
+  Recording sources become input-only devices: choose them once more in programs that used
+  them. A new mix starts with the one *Openface Mixer Playback* output.
+- **The mix is restored at every login again.** The engine is enabled at login once the app
+  has seen the interface and keeps running after the window closes, with or without Desktop
+  Audio devices. Updating no longer switches the engines off.
+- **Desktop Audio:** an input that two devices record is named after its own channel on both
+  (the second showed another channel's name).
+- The standalone JACK routing prototype is gone; the engine's own routing replaced it.
+
 - **Desktop Audio:** inputs on their own. **+ Add input** makes a recording device your
   programs see as a microphone, from any interface input (a mic on input 16, say), with no
   playback device beside it.
@@ -38,9 +50,6 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - ARC USB: a key can point the volume wheel at any fader (an input, a playback channel or an output). The key is lit while the wheel is on it; press it again for Main Out.
 - *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
   *Latest changes* to return to the main branch.
-- The engine starts with Openface Mixer. On exit it stays running whenever Desktop Audio ports
-  are assigned, keeping the playback device available without active streams. The installed
-  per-device service also starts at login while Desktop Audio ports are selected.
 - **Desktop Audio:** select **None** or multiple hardware output pairs to create named ports on
   one virtual Openface playback device in PipeWire. Port paths start with `ofm:`; the device is
   linked to the selected RME playback channels and does not claim default-output priority.
