@@ -13,6 +13,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - **Desktop Audio tab:** redesigned in the settings' look. Outputs and Inputs sit side by side
   as cards you edit in place (name, layout, channels, on/off, remove); the pop-up device
   manager and editor are gone.
+- **Desktop Audio:** a device on one strip shares its name with that strip: renaming the
+  strip renames the device in your sound settings, and renaming the device renames the strip.
+  That is a Mono or Stereo output with no inputs on its playback strip, or an input-only
+  device with one input on its input strip. Clearing a strip's name keeps the device's.
 
 - **Stability:** the engine's internal routing nodes no longer present themselves to PipeWire
   as sound devices. They made PipeWire's PulseAudio server write about 50 warnings a second

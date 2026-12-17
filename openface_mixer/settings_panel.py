@@ -496,6 +496,7 @@ class SettingsPanel(QWidget):
     device_selected = Signal(str)    # device key
     hw_changed = Signal()            # a device setting (Fireface) changed in st["hw"]
     desktop_audio_changed = Signal() # selected desktop audio ports changed
+    desktop_renamed = Signal(str)    # a device was renamed here (its id): its strip follows
     notice = Signal(str)             # a short message for the window to show
     card_chosen = Signal()           # another card of the model (HDSPe): the engine restarts
     shown_changed = Signal()         # a SHOW option changed st["hidden"]
@@ -811,6 +812,10 @@ class SettingsPanel(QWidget):
         if not name:
             self._refresh_desktop_audio_button()     # an empty name puts the old one back
             return
+        self._desktop_change(identity, lambda e, _all: e.update(name=name))
+        self.desktop_renamed.emit(identity)
+
+    def rename_desktop_device(self, identity, name):
         self._desktop_change(identity, lambda e, _all: e.update(name=name))
 
     def _desktop_toggle_enabled(self, identity, on):

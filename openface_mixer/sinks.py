@@ -179,6 +179,22 @@ def checked_endpoints(endpoints, dev):
     return result
 
 
+def strip_of(endpoint, stereo):
+    """The key of the strip a device shares its name with: a Mono or Stereo output with no
+    inputs, or an input-only device with one input, on exactly one strip (as st["stereo"]
+    links them). None for any other device."""
+    inputs = endpoint["inputs"]
+    if endpoint["layout"] in ("mono", "stereo") and not inputs:
+        kind, chans = "play", list(endpoint_channels(endpoint))
+    elif endpoint["layout"] == NO_OUTPUT and len(inputs) == 1:
+        kind, chans = "in", channels(inputs[0])
+    else:
+        return None
+    first = chans[0]
+    one = ([first, first + 1] if first % 2 == 0 else None) if stereo[kind][first // 2] else [first]
+    return f"{kind}:{first}" if chans == one else None
+
+
 def active_playback_pairs(endpoints):
     """The unique hardware pairs used by enabled desktop playback endpoints (for a mono
     device, the pair its channel is in)."""

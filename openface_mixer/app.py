@@ -158,6 +158,7 @@ class MainWindow(QMainWindow):
         self.settings.device_selected.connect(self.switch_device)
         self.settings.hw_changed.connect(self.push_matrix)
         self.settings.desktop_audio_changed.connect(self.desktop_audio_changed)
+        self.settings.desktop_renamed.connect(self.desktop_renamed)
         self.settings.notice.connect(self.notify)
         self.settings.card_chosen.connect(self.restart_engine)
         self.settings.shown_changed.connect(self.channels_shown)
@@ -1953,6 +1954,9 @@ class MainWindow(QMainWindow):
             self.st["names"][strip.key] = name
         else:
             self.st["names"].pop(strip.key, None)
+        for e in self.st["desktop_endpoints"]:          # the desktop device on it too
+            if sinks.clean_name(name) and sinks.strip_of(e, self.st["stereo"]) == strip.key:
+                self.settings.rename_desktop_device(e["id"], sinks.clean_name(name))
         if name and not self.st["custom_names"]:
             self.settings.names_box.setChecked(True)   # show the name just given (rebuilds)
         else:
@@ -2704,6 +2708,14 @@ class MainWindow(QMainWindow):
         save_state(self.st, self.dev)
         save_capture_levels(self.st, self.dev)
         self.sync_sinks()
+
+    def desktop_renamed(self, identity):
+        """A desktop device was renamed in the settings: the strip it sits on takes the name."""
+        for e in self.st["desktop_endpoints"]:
+            if e["id"] == identity and sinks.strip_of(e, self.st["stereo"]):
+                self.st["names"][sinks.strip_of(e, self.st["stereo"])] = e["name"]
+                self.rebuild_all()
+                self.schedule_save()
 
     def desktop_audio_changed(self):
         self.refresh_control_mixer()

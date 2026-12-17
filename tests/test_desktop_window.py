@@ -265,6 +265,30 @@ class DesktopDeviceAudioTest(WindowCase):
         self.assertTrue(self.cards("out")[0].property("off"))
         self.assertNotIn("sink-device ", config.sinks_file(self.w.dev).read_text())
 
+    def test_a_device_on_one_strip_shares_its_name_with_it(self):
+        from openface_mixer import config, sinks
+        w, names = self.w, dict(self.w.st["names"])
+        self.addCleanup(lambda: (w.st.__setitem__("names", names), w.rebuild_all()))
+        movies = sinks.new_endpoint("Movies", "quad", [4, 6])
+        self.use([sinks.new_endpoint("Studio", "stereo", [2]), movies])
+        name, = self.child(self.cards("out")[0], "deviceName")
+        name.setText("Game")
+        name.setModified(True)
+        name.editingFinished.emit()
+        self.assertEqual(w.strips["play:2"].name, "Game")
+
+        def rename(key, text):
+            with mock.patch("openface_mixer.app.QInputDialog.getText",
+                            return_value=(text, True)):
+                w.rename_strip(w.strips[key])
+        rename("play:2", ' "Taiko" ')
+        self.assertEqual(w.st["desktop_endpoints"][0]["name"], "Taiko")
+        self.assertIn(" Taiko", config.sinks_file(w.dev).read_text())
+        rename("play:2", "")                    # the strip's standard name; the device keeps its
+        self.assertEqual(w.st["desktop_endpoints"][0]["name"], "Taiko")
+        rename("play:4", "Front")               # one of the quad device's two strips
+        self.assertEqual(w.st["desktop_endpoints"][1]["name"], "Movies")
+
     def test_switching_on_a_device_on_taken_channels_says_so_inline(self):
         from PySide6.QtWidgets import QCheckBox
         from openface_mixer import sinks
