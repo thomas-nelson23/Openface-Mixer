@@ -251,14 +251,14 @@ class TrayWindowTest(WindowCase):
         w.tray.apply()
         self.assertFalse(w.tray.visible())
 
-    def test_setting_in_the_sidebar(self):
-        from PySide6.QtWidgets import QScrollArea
+    def test_setting_on_the_view_tab(self):
         w = self.w
         box = w.remote_panel.tray_mode
         self.assertEqual([box.itemText(i) for i in range(box.count())],
                          ["In background mode", "Always", "Never"])
         self.assertEqual(box.currentData(), "background")
-        w.sidebar.findChild(QScrollArea).ensureWidgetVisible(box)
+        w.settings.reveal(box)
+        self.assertEqual(w.settings.current_tab(), "view")
         self.settle()
         self.wheel(box, 0, -120)                    # scrolling the settings past it
         self.assertEqual(box.currentData(), "background")

@@ -179,7 +179,7 @@ def key_lit(st, action, active_slot, solo_groups=()):
         return (cr["encoder"] not in ENCODER_TARGETS
                 and encoder_target(st, cr["encoder"]) == encoder_target(st, fader))
     if action == "mute_main":
-        return bool(st["out"][cr["main"]]["mute"])
+        return cr["main"] >= 0 and bool(st["out"][cr["main"]]["mute"])     # -1: no Main Out
     if action == "solo_off":
         return any_solo(st)         # lit while anything is soloed, as TotalMix's Solo master
     if action == "trim":

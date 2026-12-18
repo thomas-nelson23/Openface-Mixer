@@ -29,15 +29,24 @@ class ListTest(unittest.TestCase):
 
     def test_the_default_is_the_playback_sink_on_the_drivers_first_pair(self):
         self.assertEqual(sinks.default_list(self.dig),
-                         [sink(0, "Openface Mixer Playback")])
+                         [{**sink(0, "Openface Mixer Playback"), "primary": True}])
         self.assertEqual(sinks.default_list(DEVICES["ff802usb"]),
-                         [sink(0, "Openface Mixer Playback (Fireface 802 USB)")])
+                         [{**sink(0, "Openface Mixer Playback (Fireface 802 USB)"),
+                           "primary": True}])
         raydat = DEVICES["raydat"]       # its PCM 1/2 are ADAT 1 1/2, mixer channels 4/5
         self.assertEqual(sinks.default_list(raydat)[0]["ch"], 4)
         for dev in DEVICES.values():
             entry = sinks.default_list(dev)[0]
             self.assertEqual(sinks.pcm_map(dev, entry), [(0, 1)] * 3, dev.key)
             self.assertEqual(sinks.checked(sinks.default_list(dev), dev), [entry], dev.key)
+        self.assertEqual(sinks.playback_pairs(self.dig)[:3], [0, 2, 4])
+        self.assertEqual(sinks.checked_playback_ports(None, self.dig), [])
+        self.assertEqual(sinks.checked_playback_ports(2, self.dig), [2])
+        self.assertEqual(sinks.checked_playback_ports([4, 2, 4, True, 999], self.dig), [2, 4])
+        ufx3_pairs = sinks.playback_pairs(DEVICES["ufx3"])
+        self.assertEqual(len(ufx3_pairs), 47)
+        self.assertEqual(len(sinks.checked_playback_ports(
+            ufx3_pairs, DEVICES["ufx3"])), sinks.MAX_DESKTOP_PAIRS)
 
     def test_the_names_the_engine_gives_the_interfaces(self):
         src = "".join(p.read_text() for p in (REPO / "engine").glob("*.c"))
@@ -47,32 +56,37 @@ class ListTest(unittest.TestCase):
             if key != "digiface":       # its sink has no interface in its name
                 self.assertEqual(sinks.engine_name(dev), names[key], key)
 
+    def test_selected_pairs_use_each_devices_pcm_order_at_every_speed(self):
+        for dev in DEVICES.values():
+            pairs = sinks.playback_pairs(dev)[-sinks.MAX_DESKTOP_PAIRS:]
+            lines = sinks.file_text([], dev, pairs).splitlines()[1:]
+            self.assertEqual(len(lines), len(pairs), dev.key)
+            for ch, line in zip(pairs, lines):
+                fields = line.split()
+                self.assertEqual(fields[0], "sink-unlinked", dev.key)
+                expected = []
+                for mode in (1, 2, 4):
+                    pcm = dev.pcm_channels("play", mode)
+                    expected.extend((pcm.index(ch), pcm.index(ch + 1))
+                                    if ch in pcm and ch + 1 in pcm else (-1, -1))
+                self.assertEqual([int(v) for v in fields[2:8]], expected, (dev.key, ch))
+
     def test_node_names_follow_the_channels(self):
         self.assertEqual(sinks.node_name(self.dig, sink(0, "Anything")),
                          "openface_mixer_playback")
         self.assertEqual(sinks.node_name(self.dig, sink(2)), "openface_mixer_play_3_4")
-        self.assertEqual(sinks.node_name(self.dig, source(5)), "openface_mixer_in_6")
-        self.assertEqual(sinks.node_name(self.dig, source(4, True)), "openface_mixer_in_5_6")
+        self.assertEqual(sinks.node_name(self.dig, source(5)), "ofm_in_6")
+        self.assertEqual(sinks.node_name(self.dig, source(4, True)), "ofm_in_5_6")
+        self.assertEqual(sinks.node_name(DEVICES["ufxfw"], source(8)), "ofm_ufxfw_in_9")
         ff802 = DEVICES["ff802"]
         self.assertEqual(sinks.node_name(ff802, sink(0)), "openface_mixer_playback_ff802")
         self.assertEqual(sinks.node_name(ff802, sink(8)), "openface_mixer_ff802_play_9_10")
         self.assertEqual(sinks.node_name(DEVICES["raydat"], sink(0)),
                          "openface_mixer_raydat_play_1_2")      # AES, not its first pair
 
-    def test_the_entry_on_a_strip(self):
-        lst = [sink(0, "Openface Mixer Playback"), sink(2), source(5)]
-        self.assertEqual(sinks.at_strip(lst, "play", [3]), 1)      # a mono strip of the pair
-        self.assertEqual(sinks.at_strip(lst, "in", [4, 5]), 2)
-        self.assertIsNone(sinks.at_strip(lst, "play", [5]))
-        self.assertIsNone(sinks.at_strip(lst, "in", [2]))          # a sink is no input
-        self.assertIsNone(sinks.at_strip(lst, "out", [5]))         # outputs have none
-        self.assertEqual((sinks.strip_key(lst[1]), sinks.strip_key(lst[2])), ("play:2", "in:5"))
-        self.assertEqual(sinks.typed(' Openface "Taiko" '), "Taiko")
-        self.assertEqual(sinks.typed("Openface"), "Openface")
-
     def test_descriptions_and_typed_names(self):
-        self.assertEqual(sinks.description("Music"), "Openface Music")
-        self.assertEqual(sinks.description("Openface Mixer Playback"), "Openface Mixer Playback")
+        self.assertEqual(sinks.description("Music"), "ofm:Music")
+        self.assertEqual(sinks.description("ofm:Music"), "ofm:Music")
         self.assertEqual(sinks.clean_name('  Chat\t"mic"\\ \x7f one\n'), "Chat mic one")
         self.assertEqual(sinks.clean_name(" \x01 "), "")
         long = sinks.clean_name("é" * 200)
@@ -126,15 +140,144 @@ class ListTest(unittest.TestCase):
         self.assertEqual(sinks.checked(both, dev), both)
 
     def test_the_file_for_the_engine(self):
-        text = sinks.file_text([sink(0, "Openface Mixer Playback"), sink(32),
-                                source(20, name="Chat mic")], self.dig)
+        entries = sinks.default_list(self.dig) + [sink(32), source(20, name="Chat mic")]
+        text = sinks.file_text(entries, self.dig, [0, 32])
         self.assertEqual(text.splitlines(), [
             "# The desktop sinks and sources of Openface Mixer's engine. Written by the app:"
             " change them there.",
-            "sink openface_mixer_playback 0 1 0 1 0 1 Openface Mixer Playback",
-            "sink openface_mixer_play_33_34 32 33 -1 -1 -1 -1 Openface Music",
-            "source openface_mixer_in_21 20 -1 -1 -1 -1 -1 Openface Chat mic"])
+            "sink-unlinked openface_mixer_playback 0 1 0 1 0 1 ofm:Openface Mixer Playback",
+            "sink-unlinked openface_mixer_play_33_34 32 33 -1 -1 -1 -1 ofm:Music"])
+        self.assertEqual(sinks.file_text(entries, self.dig).count("\n"), 1)
+        self.assertIn("sink-unlinked openface_mixer_playback 0 1 0 1 0 1",
+                      sinks.file_text(entries, self.dig, [0]))
         self.assertEqual(sinks.file_text([], self.dig).count("\n"), 1)
+
+    def test_named_endpoints_validate_layout_mappings_and_disabled_overlap(self):
+        studio = {"id": "studio_a", "name": " Studio   A ", "layout": "5.1",
+                  "pairs": [0, 2, 4], "enabled": True}
+        booth = {"id": "booth", "name": "Booth", "layout": "stereo",
+                 "pairs": [0], "enabled": False}
+        invalid = [
+            {**studio, "id": "studio_a"},
+            {**studio, "id": "bad-id!"},
+            {**studio, "layout": "7.1"},
+            {**studio, "pairs": [0, 2, 2]},
+            {**studio, "enabled": 1},
+        ]
+        endpoints = sinks.checked_endpoints([studio, booth, *invalid], self.dig)
+        self.assertEqual(endpoints, [
+            {"id": "studio_a", "name": "Studio A", "layout": "5.1",
+             "pairs": [0, 2, 4], "enabled": True, "inputs": []},
+            {**booth, "name": "Booth", "inputs": []},
+        ])
+        self.assertEqual(sinks.active_playback_pairs(endpoints), [0, 2, 4])
+        conflicting = {**booth, "id": "conflict", "enabled": True}
+        self.assertEqual(len(sinks.checked_endpoints([studio, conflicting], self.dig)), 1)
+
+    def test_named_endpoint_file_keeps_devices_separate(self):
+        studio = {"id": "studio_a", "name": "Studio A", "layout": "5.1",
+                  "pairs": [0, 2, 4], "enabled": True}
+        booth = {"id": "booth", "name": "Booth", "layout": "cube",
+                 "pairs": [6, 8, 10, 12], "enabled": True}
+        text = sinks.file_text([], self.dig, desktop_endpoints=[studio, booth])
+        devices = [line for line in text.splitlines() if line.startswith("sink-device ")]
+        self.assertEqual(len(devices), 2)
+        self.assertIn("sink-device ofm_sink_studio_a_digiface 5.1 0 1 0 1 0 1 2 3",
+                      devices[0])
+        self.assertTrue(devices[0].endswith("Studio A"))
+        self.assertTrue(devices[1].endswith("Booth"))
+        self.assertNotEqual(sinks.playback_node_name(studio, self.dig),
+                            sinks.playback_node_name(studio, DEVICES["ufx3"]))
+        self.assertFalse(any(line.startswith("sink-device") for line in
+                             sinks.file_text([], self.dig, desktop_endpoints=[]).splitlines()))
+
+    def test_disabling_device_suspends_both_directions_but_keeps_assignments(self):
+        endpoint = sinks.new_endpoint(
+            "Studio", "stereo", [0], inputs=[{"ch": 0, "stereo": False}])
+        disabled = {**endpoint, "enabled": False}
+        checked = sinks.checked_endpoints([disabled], self.dig)
+        self.assertEqual(checked[0]["inputs"], endpoint["inputs"])
+        self.assertEqual(sinks.active_playback_pairs(checked), [])
+        self.assertEqual(sinks.active_capture_ports(checked), [])
+        self.assertEqual(len(sinks.file_text([], self.dig, desktop_endpoints=checked).splitlines()), 1)
+        enabled = [{**checked[0], "enabled": True}]
+        text = sinks.file_text([], self.dig, desktop_endpoints=enabled)
+        self.assertIn("sink-device ", text)
+        self.assertIn("source-device ", text)
+        self.assertEqual(sinks.active_capture_ports(enabled), endpoint["inputs"])
+
+    def test_legacy_playback_migration_preserves_pair_count_with_named_layouts(self):
+        self.assertEqual(sinks.migrate_playback([0], self.dig)[0]["layout"], "stereo")
+        self.assertEqual(sinks.migrate_playback([0, 2], self.dig)[0]["layout"], "quad")
+        self.assertEqual(sinks.migrate_playback([0, 2, 4], self.dig)[0]["layout"],
+                         "6.0-front")
+        self.assertEqual(sinks.migrate_playback([0, 2, 4, 6], self.dig)[0]["layout"], "cube")
+        migrated = sinks.migrate_playback([0, 2, 4, 6, 8], self.dig)
+        self.assertEqual(sinks.active_playback_pairs(migrated), [0, 2, 4, 6, 8])
+
+    def test_a_device_on_one_strip_shares_its_name(self):
+        from openface_mixer.model import default_state
+        stereo = default_state()["stereo"]          # playback linked in pairs, inputs not
+        new = sinks.new_endpoint
+        music = new("Music", "stereo", [2])
+        mic = new("Mic", sinks.NO_OUTPUT, [], inputs=[{"ch": 5, "stereo": False}])
+        self.assertEqual(sinks.strip_of(music, stereo), "play:2")
+        self.assertEqual(sinks.strip_of(mic, stereo), "in:5")
+        for other in (new("Movies", "5.1", [0, 2, 4]), new("Half", "mono", [3]),
+                      new("Duplex", "stereo", [2], inputs=mic["inputs"])):
+            self.assertIsNone(sinks.strip_of(other, stereo), other["name"])
+        unlinked = {"play": [False] * len(stereo["play"]), "in": stereo["in"]}
+        self.assertEqual(sinks.strip_of(new("Left", "mono", [3]), unlinked), "play:3")
+        self.assertIsNone(sinks.strip_of(music, unlinked))                 # two mono strips
+
+    def test_existing_renamed_playback_sink_stays_virtual_only(self):
+        entries = sinks.checked([source(2), sink(0, "Renamed")], self.dig)
+        self.assertTrue(entries[1]["primary"])
+        text = sinks.file_text(entries, self.dig, [0])
+        self.assertIn("sink-unlinked openface_mixer_playback", text)
+        self.assertNotIn("source ", text)
+
+    def test_selected_pairs_without_custom_names_use_the_hardware_label(self):
+        text = sinks.file_text([], self.dig, [sinks.playback_pairs(self.dig)[-1]])
+        self.assertIn("ofm:Phones", text)
+
+    def test_selected_capture_ports_generate_named_mono_and_stereo_sources(self):
+        dev = DEVICES["raydat"]
+        ports = [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True},
+                 {"ch": 0, "stereo": True}]
+        text = sinks.file_text([], dev, [4], ports)
+        self.assertIn("sink-unlinked ", text)
+        self.assertIn("source ofm_raydat_in_5 0 -1 0 -1 0 -1", text)
+        self.assertIn("source ofm_raydat_in_5_6 0 1 0 1 0 1", text)
+        self.assertIn("source ofm_raydat_in_1_2 32 33 16 17 8 9", text)
+        self.assertIn("ofm:RayDAT Input", text)
+
+    def test_invalid_or_duplicate_capture_ports_and_the_limit(self):
+        dev = DEVICES["ufx3"]
+        good = {"ch": 0, "stereo": False}
+        ports = [good, good, {"ch": True, "stereo": False}, {"ch": 1, "stereo": True},
+                 {"ch": 0, "stereo": 1}, {"ch": 999, "stereo": False}, None]
+        self.assertEqual(sinks.checked_capture_ports(ports, dev), [good])
+        self.assertEqual(sinks.checked_capture_ports(None, dev), [])
+        mono, _ = sinks.capture_choices(dev)
+        selected = [{"ch": ch, "stereo": stereo} for ch, stereo in mono]
+        self.assertEqual(len(sinks.checked_capture_ports(selected, dev)),
+                         sinks.MAX_DESKTOP_SOURCES)
+
+    def test_capture_identity_survives_remapping_and_shared_sources(self):
+        dev = self.dig
+        ports = [{"ch": 2, "stereo": False, "id": 0}, {"ch": 2, "stereo": False},
+                 {"ch": 3, "stereo": False, "id": 0},
+                 {"ch": 2, "stereo": False, "id": True},
+                 {"ch": 2, "stereo": False, "id": 1}]
+        selected = sinks.checked_capture_ports(ports, dev)
+        self.assertEqual(selected, ports[:2])
+        text = sinks.file_text([], dev, [], selected)
+        self.assertIn("source ofm_in_1 2 -1", text)
+        self.assertIn("source ofm_in_3 2 -1", text)
+        levels = sinks.capture_levels_text(dev, selected, {"0": -6, "4": -12})
+        self.assertIn("ofm_in_1 0 0.501187", levels)
+        self.assertIn("ofm_in_3 4 0.251188", levels)
 
 
 class StateTest(unittest.TestCase):
@@ -167,17 +310,60 @@ class StateTest(unittest.TestCase):
         raydat = DEVICES["raydat"]
         self.assertEqual(self.load_with({"a": 1}, raydat), sinks.default_list(raydat))
 
+    def test_selected_playback_ports_are_checked_and_persisted(self):
+        dev = DEVICES["digiface"]
+        st, _ = config.load_state(dev)
+        st["desktop_endpoints"] = None
+        st["desktop_playback"] = [4, 2, 4]
+        config.save_state(st, dev)
+        loaded, _ = config.load_state(dev)
+        self.assertEqual(sinks.active_playback_pairs(loaded["desktop_endpoints"]), [2, 4])
+        self.assertEqual(loaded["desktop_endpoints"][0]["layout"], "quad")
+        config.save_sinks(loaded, dev)
+        self.assertIn("sink-device ofm_sink_", config.sinks_file(dev).read_text())
+        self.assertEqual(sinks.active_playback_pairs(config.ready_state(
+            {**st, "desktop_playback": [3]}, dev)["desktop_endpoints"]), [])
+
+    def test_selected_capture_ports_are_persisted_and_written(self):
+        dev = DEVICES["ufxfw"]
+        st, _ = config.load_state(dev)
+        st["desktop_endpoints"] = [sinks.new_endpoint("Test", "stereo", [sinks.default_pair(dev)])]
+        st["desktop_endpoints"][0]["inputs"] = []
+        ports = [{"ch": 2, "stereo": True}, {"ch": 0, "stereo": False}]
+        st["desktop_endpoints"][0]["inputs"] = ports
+        st["desktop_capture_levels"] = {
+            "0": -6.0, "5": None, "01": -3.0, "999": 0.0, "2": float("nan")
+        }
+        config.save_state(st, dev)
+        loaded, _ = config.load_state(dev)
+        self.assertEqual(sinks.active_capture_ports(loaded["desktop_endpoints"]),
+                         list(reversed(ports)))
+        self.assertNotIn("desktop_capture", loaded)
+        self.assertEqual(loaded["desktop_capture_levels"], {"0": -6.0, "5": None})
+        config.save_capture_levels(loaded, dev)
+        levels = (config.device_dir(dev) / "capture-levels.conf").read_text()
+        self.assertIn("ofm_ufxfw_in_1 0 0.501187", levels)
+        self.assertIn("ofm_ufxfw_in_3_4 5 0", levels)
+        self.assertTrue(config.save_sinks(loaded, dev))
+        text = config.sinks_file(dev).read_text()
+        self.assertIn("source-device ", text)
+        self.assertIn("ofm_ufxfw_in_1 0 -1", text)
+        self.assertIn("ofm_ufxfw_in_3_4 2 3", text)
+        self.assertFalse(config.save_sinks(loaded, dev))
+
     def test_the_file_is_written_only_when_it_changes(self):
         dev = DEVICES["ff802"]
         st, _ = config.load_state(dev)
         self.assertTrue(config.save_sinks(st, dev))
         path = config.sinks_file(dev)
         self.assertEqual(path, config.CONFIG_DIR / "ff802" / "sinks.conf")
-        self.assertEqual(path.read_text(), sinks.file_text(sinks.default_list(dev), dev))
+        self.assertEqual(path.read_text(), sinks.file_text(
+            sinks.default_list(dev), dev, desktop_endpoints=st["desktop_endpoints"]))
         self.assertFalse(config.save_sinks(st, dev))
+        st["desktop_endpoints"] = [sinks.new_endpoint("Second room", "stereo", [8])]
         st["sinks"].append(sink(8))
         self.assertTrue(config.save_sinks(st, dev))
-        self.assertIn(" openface_mixer_ff802_play_9_10 8 9 ", path.read_text())
+        self.assertIn("sink-device ofm_sink_", path.read_text())
         path.write_bytes(b"\xff\xfe")                   # not text: written again
         self.assertTrue(config.save_sinks(st, dev))
         self.assertFalse(config.save_sinks(st, dev))
@@ -240,35 +426,8 @@ except ImportError:                     # no PySide6
 
 
 @unittest.skipUnless(settings_panel, "needs PySide6")
-class StatusRowTest(unittest.TestCase):
+class PipeWireErrorMessageTest(unittest.TestCase):
     dev = DEVICES["digiface"]
-
-    def row(self, lst, rate=48000, **status):
-        return settings_panel.desktop_audio(
-            self.dev, lst, {"rate": rate, "sink_linked": True, **status})
-
-    def test_the_row(self):
-        default = sinks.default_list(self.dev)
-        text, tip = self.row(default, pipewire=True, pw_nodes=1, pw_linked=1)
-        self.assertEqual(text, "Linked to playback AD1 1/2")
-        self.assertEqual(tip, "Openface Mixer Playback: playback AD1 1/2")
-        self.assertEqual(self.row(default)[0], "Linked to playback AD1 1/2")   # an older engine
-        two = default + [source(20, name="Chat & co")]
-        text, tip = self.row(two, pipewire=True, pw_nodes=2, pw_linked=2)
-        self.assertEqual(text, "2 linked")
-        self.assertIn("Openface Chat &amp; co: input AD3 5", tip)
-        text, tip = self.row(two, rate=96000, pipewire=True, pw_nodes=1, pw_linked=1)
-        self.assertTrue(text.startswith("Linked to playback"))
-        self.assertIn("Openface Chat &amp; co: not at this sample rate", tip)
-        self.assertTrue(self.row(two, pipewire=True, pw_nodes=2, pw_linked=1)[0]
-                        .endswith("1 of 2 linked"))
-        self.assertTrue(self.row(default, pipewire=True, pw_nodes=1, pw_linked=0)[0]
-                        .endswith("Not linked to the Digiface USB"))
-        self.assertTrue(self.row(default, pipewire=False)[0].endswith("PipeWire not running"))
-        self.assertTrue(self.row([], pipewire=True, pw_nodes=0, pw_linked=0)[0]
-                        .endswith("None"))
-        self.assertTrue(self.row([source(20)], rate=96000, pipewire=True, pw_nodes=0,
-                                 pw_linked=0)[0].endswith("None at this rate"))
 
     def test_failure_messages(self):
         fail = settings_panel.write_failure
@@ -278,6 +437,64 @@ class StatusRowTest(unittest.TestCase):
                          "Not changed: pw-metadata is not installed")
         self.assertEqual(fail("timeout", self.dev, "pw-metadata"),
                          "Not changed: pw-metadata did not answer")
+
+
+
+class MonoAndInputOnlyTest(unittest.TestCase):
+    dig = DEVICES["digiface"]
+
+    def test_a_mono_output_is_one_channel_and_may_be_odd(self):
+        mono = sinks.new_endpoint("Talk", "mono", [3])
+        stereo = sinks.new_endpoint("Desktop", "stereo", [2])
+        self.assertEqual(sinks.endpoint_channels(mono), (3,))
+        checked = sinks.checked_endpoints([stereo, mono], self.dig)
+        self.assertEqual([e["name"] for e in checked], ["Desktop"])   # 3 is in pair 3/4
+        checked = sinks.checked_endpoints([dict(stereo, pairs=[0]), mono], self.dig)
+        self.assertEqual(len(checked), 2)
+        text = sinks.file_text([], self.dig, desktop_endpoints=checked)
+        node = sinks.playback_node_name(mono, self.dig)
+        self.assertIn(f"sink-device {node} mono 3 -1 ", text)
+        self.assertEqual(sinks.active_playback_pairs(checked), [0, 2])
+        self.assertEqual(sinks.checked_endpoints([dict(mono, pairs=[3, 4])], self.dig), [])
+
+    def test_an_input_only_device_writes_only_its_source(self):
+        mic = sinks.new_endpoint("Mic", sinks.NO_OUTPUT, [],
+                                 inputs=[{"ch": 15, "stereo": False}])
+        checked = sinks.checked_endpoints([mic], self.dig)
+        self.assertEqual(checked[0]["layout"], sinks.NO_OUTPUT)
+        text = sinks.file_text([], self.dig, desktop_endpoints=checked)
+        node = sinks.playback_node_name(mic, self.dig)
+        self.assertIn(f"duplex-device {node} none 0 Mic\n", text)
+        self.assertIn(f"source-device {node} ofm_in_16 ", text)
+        self.assertNotIn("sink-device", text)
+        self.assertEqual(sinks.active_playback_pairs(checked), [])
+        self.assertEqual(sinks.endpoint_channels(checked[0]), ())
+        # with no inputs left it is nothing, and it may not claim output pairs
+        self.assertEqual(sinks.checked_endpoints([dict(mic, inputs=[])], self.dig), [])
+        self.assertEqual(sinks.checked_endpoints([dict(mic, pairs=[0])], self.dig), [])
+
+class SharedInputTest(unittest.TestCase):
+    def test_an_input_two_devices_record_is_named_after_its_channel_on_both(self):
+        dev = DEVICES["digiface"]
+        chat = sinks.new_endpoint("Chat", "stereo", [0], inputs=[{"ch": 15, "stereo": False}])
+        stream = sinks.new_endpoint("Stream", "stereo", [2],
+                                    inputs=[{"ch": 15, "stereo": False}])
+        devices = sinks.checked_endpoints([chat, stream], dev)
+        self.assertIn("id", devices[1]["inputs"][0])    # its own gain, under another identity
+        text = sinks.file_text([], dev, desktop_endpoints=devices)
+        self.assertIn("ofm:Chat Input AD2 8\n", text)
+        self.assertIn("ofm:Stream Input AD2 8\n", text)
+
+    def test_a_carried_over_node_name_is_kept_once_and_only_if_the_engine_takes_it(self):
+        dev = DEVICES["digiface"]
+        first = {**sinks.new_endpoint("A", "stereo", [0]), "node": "openface_mixer_playback"}
+        again = {**sinks.new_endpoint("B", "stereo", [2]), "node": "openface_mixer_playback"}
+        bad = {**sinks.new_endpoint("C", "stereo", [4]), "node": 'x" y'}
+        a, b, c = sinks.checked_endpoints([first, again, bad], dev)
+        self.assertEqual(sinks.playback_node_name(a, dev), "openface_mixer_playback")
+        self.assertEqual(sinks.playback_node_name(b, dev), f"ofm_sink_{b['id']}_digiface")
+        self.assertEqual(sinks.playback_node_name(c, dev), f"ofm_sink_{c['id']}_digiface")
+
 
 
 if __name__ == "__main__":

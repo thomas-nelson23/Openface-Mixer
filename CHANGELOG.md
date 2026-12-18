@@ -5,12 +5,72 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
-### New
+- **Upgrading keeps your desktop audio.** A mix from 0.4.0 comes over with its playback sink,
+  any further sinks and its sources as Desktop Audio devices under the same names, and the
+  outputs keep the names your desktop knows them by, so the chosen output device stays chosen.
+  Recording sources become input-only devices: choose them once more in programs that used
+  them. A new mix starts with the one *Openface Mixer Playback* output.
+- **The mix is restored at every login again.** The engine is enabled at login once the app
+  has seen the interface and keeps running after the window closes, with or without Desktop
+  Audio devices. Updating no longer switches the engines off.
+- **Desktop Audio:** an input that two devices record is named after its own channel on both
+  (the second showed another channel's name).
+- The standalone JACK routing prototype is gone; the engine's own routing replaced it.
+
+- **Desktop Audio:** inputs on their own. **+ Add input** makes a recording device your
+  programs see as a microphone, from any interface input (a mic on input 16, say), with no
+  playback device beside it.
+- **Desktop Audio:** mono outputs. An output device can be Mono, on any one interface channel.
+  Inputs choose Mono or Stereo right on their card.
+- **Desktop Audio tab:** redesigned in the settings' look. Outputs and Inputs sit side by side
+  as cards you edit in place (name, layout, channels, on/off, remove); the pop-up device
+  manager and editor are gone.
+- **Desktop Audio:** a device on one strip shares its name with that strip: renaming the
+  strip renames the device in your sound settings, and renaming the device renames the strip.
+  That is a Mono or Stereo output with no inputs on its playback strip, or an input-only
+  device with one input on its input strip. Clearing a strip's name keeps the device's.
+
+- **Stability:** the engine's internal routing nodes no longer present themselves to PipeWire
+  as sound devices. They made PipeWire's PulseAudio server write about 50 warnings a second
+  to the system log while the mixer window was open ("sink not ready"), which also pushed
+  everything else out of the log within half an hour.
+- **Stability:** the engine now writes a line to its log when the audio it carries glitches:
+  how many PipeWire graph cycles were skipped (an xrun at the interface) and how many the
+  engine itself ran late for. `journalctl --user -u openface-mixer-engine` shows them.
+- **Stability:** one status read the interface does not answer no longer makes the engine drop
+  the device and load the whole mix again (which clears every route for a moment: a gap and a
+  click in everything playing). The engine asks again first and only gives up after three
+  failures in a row.
+
+- **Settings window:** the settings are a landscape window with tabs down the left (Interface,
+  Control Room, Desktop Audio, View, Remote Control, Mix Files, About) in place of the long
+  slide-out list. The interface picker sits above the tabs and a strip along the bottom shows
+  the hardware mixer, engine and Desktop Audio state on every tab. The window opens over the
+  mixer, stays where it is put, reopens on the tab it was left on, and starts closed. Sections
+  no longer fold; *Display* is now *Channels*, *Meters* and *Window* on the View tab, and the
+  tray icon setting moved there.
 
 - ARC USB: map any key to any action. **Keys…** in the Control Room box opens a window that shows the ARC, its keys with what they do and the fader the wheel turns. Click a key or press it on the ARC, then pick its action. New actions: Mute Main Out, Recall level, mute and solo groups, Clear solo, next/previous preset and submix, layouts, Trim, Show the window, Nothing.
 - ARC USB: a key can point the volume wheel at any fader (an input, a playback channel or an output). The key is lit while the wheel is on it; press it again for Main Out.
-- *Update to: Desktop Audio preview* switches to the `desktop-audio` branch, to try the new Desktop Audio routing and recording controls before they come to `main`. Choose *Releases* or *Latest changes* to switch back.
-- A strip and the desktop output or input on it share one name: *Rename…* on the strip also renames it in the desktop's sound settings, and *Rename desktop output…* renames the strip.
+- *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
+  *Latest changes* to return to the main branch.
+- **Desktop Audio:** select **None** or multiple hardware output pairs to create named ports on
+  one virtual Openface playback device in PipeWire. Port paths start with `ofm:`; the device is
+  linked to the selected RME playback channels and does not claim default-output priority.
+  A fresh install starts with the first mono input and first stereo output pair selected.
+  Selected output pairs have pinned playback-send strips in the Playback row; the Cntrl Rm
+  display toggle shows or hides them.
+  Standard channel positions let GNOME's speaker test test each selected pair.
+  The Status section reports hardware links for selected inputs and outputs, with details on hover.
+- **Desktop Audio inputs:** select hardware capture channels or stereo pairs to make separate
+  desktop recording devices. Their pinned Hardware Inputs strips control independent recording
+  gains on both desktop and application-routing paths. Their source selectors can share inputs
+  and preserve application connections when switching hardware sources. These stay available after the mixer
+  closes while selected.
+- **Application routing:** the Desktop Audio selections also appear on a separate duplex
+  PipeWire block. Hardware ports link automatically; application links are manual and must
+  be remade when devices are added or removed. Unchanged selections keep their hardware links, and
+  connection changes are batched to avoid needless retries during disconnects.
 
 ## 0.4.0 (2026-11-18)
 

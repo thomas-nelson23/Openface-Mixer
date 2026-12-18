@@ -6,13 +6,12 @@ Each device has its own state, matrix and presets: the Digiface's in the config 
 import json
 import math
 import os
-import shutil
 import struct
 from pathlib import Path
 
 from . import APP_ID
 from . import control_room, sinks
-from .devices import DEFAULT, DEVICES
+from .devices import DEFAULT, DEVICES, UFX_INPUT_DEVICES
 from .model import (
     clear_sends_outside, compute_matrix, compute_out_gains, is_index, is_num, upgrade_state,
 )
@@ -35,14 +34,6 @@ PEAK_HOLD_DEFAULT = 1.5
 PEAK_HOLDS = (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 9.9)   # seconds, offered in the settings
 
 
-def launcher():
-    """The openface-mixer command by its full path, for entries that start it at login, where
-    PATH may not hold it. scripts/install.sh puts this package in <prefix>/share/openface-mixer
-    and the command in <prefix>/bin; from a checkout it is whatever is on PATH."""
-    cmd = Path(__file__).resolve().parents[3] / "bin" / APP_ID
-    return str(cmd) if cmd.is_file() else shutil.which(APP_ID) or APP_ID
-
-
 def device_dir(dev=DEFAULT):
     return CONFIG_DIR / dev.config_subdir if dev.config_subdir else CONFIG_DIR
 
@@ -56,11 +47,15 @@ def matrix_file(dev=DEFAULT):
 
 
 def sinks_file(dev=DEFAULT):
-    return device_dir(dev) / "sinks.conf"         # desktop sinks and sources, read by the engine
+    return device_dir(dev) / "sinks.conf"         # selected ports for the aggregate virtual sink
 
 
 def presets_file(dev=DEFAULT):
     return device_dir(dev) / "presets.json"       # the 8 snapshot slots
+
+
+def channel_fx_presets_file():
+    return CONFIG_DIR / "channel-fx-presets.json"  # shared across supported interfaces
 
 
 def previous_mix_file(dev=DEFAULT):
@@ -128,6 +123,31 @@ def ready_state(st, dev=DEFAULT):
     control_room.load(st, dev.phones_pair(1))
     dev.upgrade_settings(st)
     st["sinks"] = sinks.checked(st.get("sinks"), dev)
+    if not isinstance(st.get("desktop_endpoints"), list):
+        if st.get("desktop_playback") or st.get("desktop_capture"):     # an earlier preview's
+            st["desktop_endpoints"] = sinks.migrate_playback(st.get("desktop_playback"), dev)
+        else:   # a mix from before Desktop Audio, or a new one: the sinks and sources it had
+            st["desktop_endpoints"] = sinks.migrate_sinks(st.get("sinks"), dev)
+    legacy_capture = sinks.checked_capture_ports(st.get("desktop_capture"), dev)
+    if legacy_capture and not any(isinstance(endpoint, dict) and "inputs" in endpoint
+                                  for endpoint in st["desktop_endpoints"]):
+        if not st["desktop_endpoints"]:
+            endpoint = sinks.new_endpoint(
+                "Openface Mixer", "stereo", [sinks.default_pair(dev)], enabled=False)
+            endpoint["inputs"] = legacy_capture
+            st["desktop_endpoints"] = [endpoint]
+        else:
+            st["desktop_endpoints"][0] = {
+                **st["desktop_endpoints"][0],
+                "inputs": st["desktop_endpoints"][0].get("inputs", []) + legacy_capture,
+            }
+    st["desktop_endpoints"] = sinks.checked_endpoints(st["desktop_endpoints"], dev)
+    st.pop("desktop_playback", None)
+    st.pop("desktop_capture", None)
+    st["desktop_capture_levels"] = sinks.checked_capture_levels(st.get("desktop_capture_levels"))
+    if dev.key not in UFX_INPUT_DEVICES:
+        st["strip_submix"] = {}
+        st["send_levels"] = {}
     clear_sends_outside(st, dev.all_channels)
     return st
 
@@ -147,7 +167,9 @@ def matrix_file_bytes(st, dev=DEFAULT):
     """matrix.bin: magic, gain matrix, output gains (all little-endian), then for devices with
     settings "OFD2", the configuration word, the number of command slots and the slots. Solo is left out, so an
     engine started without the GUI never comes up with channels soloed."""
-    gains, out_gains = control_room.apply(st, compute_matrix(st, solo=False),
+    gains, out_gains = control_room.apply(st, compute_matrix(
+        st, solo=False, input_width=dev.key in UFX_INPUT_DEVICES,
+        playback_width=dev.key in UFX_INPUT_DEVICES),
                                           compute_out_gains(st), talkback=False)
     data = struct.pack("<I", MATRIX_MAGIC) + gains.tobytes() + out_gains.tobytes()
     no_solo = {k: [False] * len(v) for k, v in st["solo"].items()}   # FX sends follow solo too
@@ -167,7 +189,7 @@ def save_state(st, dev=DEFAULT):
 def save_sinks(st, dev=DEFAULT):
     """Write sinks.conf for the engine if the list changed. Returns True if it was written
     (the engine is then told to read it, Engine.reload_sinks)."""
-    text = sinks.file_text(st["sinks"], dev)
+    text = sinks.file_text(st["sinks"], dev, desktop_endpoints=st.get("desktop_endpoints"))
     path = sinks_file(dev)
     try:
         if path.read_text() == text:
@@ -176,6 +198,18 @@ def save_sinks(st, dev=DEFAULT):
         pass
     atomic_write(path, text)
     return True
+
+
+def save_capture_levels(st, dev=DEFAULT):
+    text = sinks.capture_levels_text(
+        dev, st["desktop_endpoints"], st["desktop_capture_levels"])
+    path = device_dir(dev) / "capture-levels.conf"
+    try:
+        if path.read_text() == text:
+            return
+    except FileNotFoundError:
+        pass
+    atomic_write(path, text)
 
 
 def load_ui():
@@ -193,18 +227,20 @@ def save_ui(**changes):
 
 
 def load_window():
-    """(width, height, sidebar open) of the last window, so the app reopens as it was left.
-    Size is None when there is none saved."""
+    """(size, settings window open) of the last window, so the app reopens as it was left.
+    Size is None when there is none saved. The settings window starts closed until it has
+    been left open ("sidebar", the slide-out panel it replaced, is no longer read: that one
+    was open from the start)."""
     ui = load_ui()
     size = ui.get("window")
     if not (isinstance(size, list) and len(size) == 2 and all(isinstance(v, int) and v > 0
                                                               for v in size)):
         size = None
-    return size, ui.get("sidebar", True) is not False
+    return size, ui.get("settings_open") is True
 
 
-def save_window(width, height, sidebar):
-    save_ui(window=[int(width), int(height)], sidebar=bool(sidebar))
+def save_window(width, height, settings_open):
+    save_ui(window=[int(width), int(height)], settings_open=bool(settings_open))
 
 
 def load_update_prefs():

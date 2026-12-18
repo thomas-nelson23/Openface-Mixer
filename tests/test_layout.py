@@ -1,4 +1,4 @@
-"""Status lights, folding rows, effects panels in the row and the shortcut list, on the real
+"""The settings window, status lights, folding rows, effects panels in the row and the shortcut list, on the real
 window offscreen. Needs PySide6 and is skipped without it."""
 import os
 import re
@@ -9,9 +9,9 @@ from tests.test_controls import WindowCase
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 try:
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import QPoint, QRect, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QToolButton, QWidget
+    from PySide6.QtWidgets import QApplication, QComboBox, QWidget
 except ImportError:
     QApplication = None
 
@@ -23,6 +23,296 @@ def dot(html):
     """The colour of the light a status text starts with."""
     found = re.match(r"<span style='color:(#[0-9a-f]{6})'>●</span>", html)
     return found and found.group(1)
+
+
+class SettingsWindowTest(WindowCase):
+    """The settings window: wider than tall, tabs down the left, a status strip below."""
+
+    def open(self):
+        self.w.settings_btn.setChecked(True)
+        self.settle()
+        return self.w.settings_window
+
+    def test_it_is_a_landscape_window_over_the_mixer_on_the_display(self):
+        sw = self.open()
+        self.assertTrue(sw.isWindow())
+        self.assertFalse(sw.windowFlags() & Qt.FramelessWindowHint)
+        self.assertGreater(sw.width(), sw.height())
+        screen = self.w.screen().availableGeometry()
+        x, y, width, height = sw.first_rect()
+        self.assertTrue(screen.contains(QRect(x, y, width, height)))
+        self.assertEqual((sw.pos().x(), sw.pos().y()), (x, y))      # the frame's corner
+        self.assertEqual((sw.width(), sw.height()), (width, height))
+
+    def test_it_opens_centred_on_a_mixer_the_display_has_room_around(self):
+        sw = self.w.settings_window
+        screen = mock.Mock()
+        screen.availableGeometry.return_value = QRect(0, 0, 2560, 1440)
+        with mock.patch.object(self.w, "screen", return_value=screen), \
+                mock.patch.object(self.w, "frameGeometry", return_value=QRect(400, 200, 1600, 960)):
+            x, y, width, height = sw.first_rect()
+        self.assertEqual((x + width // 2, y + height // 2), QRect(400, 200, 1600, 960).center().toTuple())
+
+    def test_it_stays_where_it_was_put(self):
+        sw = self.open()
+        sw.move(sw.pos() + QPoint(-30, 15))
+        self.settle()
+        where = sw.pos()
+        self.w.settings_btn.setChecked(False)
+        self.settle()
+        self.assertFalse(sw.isVisible())
+        self.w.settings_btn.setChecked(True)
+        self.settle()
+        self.assertEqual(sw.pos(), where)
+        self.w.move(self.w.pos() + QPoint(20, 10))      # and it does not follow the mixer
+        self.settle()
+        self.assertEqual(sw.pos(), where)
+        self.w.move(self.w.pos() - QPoint(20, 10))
+
+    def test_the_tabs_and_what_is_on_each(self):
+        from openface_mixer.settings_panel import PLACE, TABS
+        from openface_mixer.theme import Section
+        panel = self.w.settings
+        self.assertEqual([title for _key, title, _about, _icon in TABS],
+                         ["Interface", "Control Room", "Desktop Audio", "View", "Remote Control",
+                          "Mix Files", "About"])
+        self.assertEqual(list(panel.pages), [key for key, *_rest in TABS])
+        on_page = {}
+        for section in panel.findChildren(Section):
+            for key, page in panel.pages.items():
+                if page.isAncestorOf(section):
+                    on_page[section.title_text()] = key
+        for title in ("STATUS", "CLOCK", "OPTICAL PORTS", "CONTROL ROOM", "OUTPUTS", "INPUTS",
+                      "CHANNELS", "METERS", "WINDOW", "NETWORK REMOTE", "MACKIE CONTROL", "MIX",
+                      "UPDATES", "KEYBOARD SHORTCUTS"):
+            self.assertEqual(on_page.get(title), PLACE[title][0], title)
+        self.assertNotIn("DEVICE", on_page)             # above the tabs, whichever is open
+        self.assertTrue(panel.tab_column.parentWidget().isAncestorOf(panel.device))
+
+    def test_a_click_on_a_tab_shows_its_page_and_is_remembered(self):
+        from openface_mixer import app, settings_panel
+        panel = self.w.settings
+        self.open()
+        try:
+            with mock.patch.object(settings_panel, "save_ui") as save:
+                QTest.mouseClick(panel.tab_buttons["view"], Qt.LeftButton)
+            self.assertEqual(panel.current_tab(), "view")
+            self.assertTrue(panel.scale_combo.isVisible())
+            self.assertFalse(panel.eng_btn.isVisible())
+            self.assertTrue(panel.tab_buttons["view"].isChecked())
+            self.assertFalse(panel.tab_buttons["interface"].isChecked())
+            save.assert_called_once_with(settings_tab="view")
+        finally:
+            panel.show_tab("interface")
+        for saved, opens in (("about", "about"), ("gone", "interface"), (None, "interface")):
+            with mock.patch.object(settings_panel, "load_ui",
+                                   return_value={"settings_tab": saved}):
+                w = app.MainWindow(self.w.dev)
+            self.assertEqual(w.settings.current_tab(), opens)
+            w.close()
+            w.deleteLater()
+        self.settle()
+
+    def test_reveal_opens_the_tab_a_control_is_on(self):
+        panel = self.w.settings
+        self.open()
+        panel.reveal(panel.version_label)
+        self.settle()
+        self.assertEqual(panel.current_tab(), "about")
+        self.assertTrue(panel.version_label.isVisible())
+        panel.show_tab("interface")
+
+    def test_the_status_strip_says_what_the_status_section_says(self):
+        from openface_mixer import engine
+        panel = self.w.settings
+        with mock.patch.object(engine.Engine, "status", lambda _self: dict(STATUS)):
+            self.w.poll_engine()
+        strip = panel.strip_labels
+        self.assertEqual(list(strip), ["Hardware mixer", "Engine", "Desktop Audio"])
+        self.assertIn(panel.hw_label.text(), strip["Hardware mixer"].text())
+        self.assertIn("Running", strip["Engine"].text())
+        with mock.patch.object(engine.Engine, "status", lambda _self: None):
+            self.w.poll_engine()
+        self.assertIn("Stopped", strip["Engine"].text())
+        self.assertIn(panel.desktop_audio_label.text(), strip["Desktop Audio"].text())
+
+    def test_scale_change_reopens_the_settings(self):
+        from openface_mixer import app, theme
+        window_class = app.MainWindow
+        windows, results = [], []
+        app.save_window(1280, 720, True)
+
+        def finish():
+            w = windows[1]
+            results.append((w.isVisible(), w.settings_window.isVisible(), w.ui_scale))
+            QApplication.exit(0)
+
+        def make(dev, background):
+            if windows:
+                results.append(windows[0].isVisible())
+            w = window_class(dev, background)
+            windows.append(w)
+            QTimer.singleShot(0 if len(windows) == 1 else 50,
+                              lambda: w.set_ui_scale(1.25) if len(windows) == 1 else finish())
+            return w
+
+        try:
+            with mock.patch.object(app, "MainWindow", make), \
+                    mock.patch.object(app, "tell_running", return_value=False), \
+                    mock.patch.object(app, "listen", return_value=mock.Mock()):
+                app.run(self.app, self.w.dev, False, True)
+            self.assertEqual(len(results), 2)
+            self.assertTrue(results[0])
+            visible, settings_visible, scale = results[1]
+            self.assertTrue(visible and settings_visible)
+            self.assertEqual(scale, 1.25)
+        finally:
+            if windows:
+                windows[-1].close()
+                windows[-1].deleteLater()
+            app.save_ui_scale(1.0)
+            theme.apply_theme(self.app, 1.0)
+            self.settle()
+
+    def test_scale_change_keeps_old_window_visible_until_replacement(self):
+        from openface_mixer import app
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        try:
+            with mock.patch.object(app, "save_ui_scale"), \
+                    mock.patch.object(QApplication, "exit"), \
+                    mock.patch.object(w, "save", wraps=w.save) as save:
+                w.set_ui_scale(1.25)
+                self.assertTrue(w.isVisible())
+                self.assertTrue(w.settings_window.isVisible())
+                w.close()
+                self.assertFalse(w.isVisible())
+                save.assert_called_once()
+        finally:
+            w.switch_to = None
+            w._scale_reopen = False
+            w._scale_prepared = False
+            w.show()
+            w.pace_timers()
+            self.settle()
+
+    def test_settings_do_not_change_mixer_geometry(self):
+        w = self.w
+        w.settings_btn.setChecked(False)
+        self.settle()
+        window_size = w.size()
+        mixer_size = w.tabs.size()
+        w.settings_btn.setChecked(True)
+        self.settle()
+        self.assertTrue(w.settings_window.isWindow())
+        self.assertTrue(w.settings_window.isVisible())
+        self.assertEqual(w.size(), window_size)
+        self.assertEqual(w.tabs.size(), mixer_size)
+        w.settings_window.close()
+        self.settle()
+        self.assertFalse(w.settings_btn.isChecked())
+        self.assertFalse(w.settings_window.isVisible())
+        self.assertEqual(w.size(), window_size)
+        self.assertEqual(w.tabs.size(), mixer_size)
+        w.settings_btn.setChecked(True)
+        self.settle()
+
+    def test_settings_follow_main_window_visibility(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        w.hide()
+        self.settle()
+        self.assertFalse(w.settings_window.isVisible())
+        self.assertTrue(w.settings_window.is_open())
+        w.show()
+        self.settle()
+        self.assertTrue(w.settings_window.isVisible())
+
+    def test_shortcut_closes_settings_from_its_window(self):
+        w = self.w
+        w.settings_btn.setChecked(True)
+        self.settle()
+        w.settings_window.activateWindow()
+        w.settings_window.setFocus()
+        self.settle()
+        QTest.keyClick(w.settings_window, Qt.Key_Comma, Qt.ControlModifier)
+        self.settle()
+        self.assertFalse(w.settings_btn.isChecked())
+        self.assertFalse(w.settings_window.isVisible())
+        w.settings_btn.setChecked(True)
+        self.settle()
+
+    def test_saved_settings_visibility_is_restored(self):
+        from openface_mixer import app
+
+        for opened in (False, True):
+            with self.subTest(opened=opened), mock.patch.object(
+                    app, "load_window", return_value=((1280, 720), opened)):
+                w = app.MainWindow(self.w.dev)
+                try:
+                    w.show()
+                    self.settle()
+                    self.assertEqual(w.settings_btn.isChecked(), opened)
+                    self.assertEqual(w.settings_window.isVisible(), opened)
+                    with mock.patch.object(app, "save_window") as save_window:
+                        w.close()
+                    save_window.assert_called_once_with(w.width(), w.height(), opened)
+                finally:
+                    w.deleteLater()
+                    self.settle()
+
+
+class SectionFoldTest(WindowCase):
+    def sections(self):
+        from openface_mixer.theme import Section
+        return {s.title_text(): s for s in self.w.settings.findChildren(Section)}
+
+    def test_sections_on_a_tab_do_not_fold(self):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        sections = self.sections()
+        with mock.patch("openface_mixer.config.save_ui") as save:
+            for box in sections.values():
+                self.assertFalse(box._foldable, box.title_text())
+                box.mousePressEvent(QMouseEvent(
+                    QMouseEvent.MouseButtonPress, QPointF(20, 10), Qt.LeftButton, Qt.LeftButton,
+                    Qt.NoModifier))
+                self.assertFalse(box.collapsed, box.title_text())
+        save.assert_not_called()
+
+    def test_a_section_left_folded_in_the_old_panel_is_open(self):
+        from openface_mixer import app
+        with mock.patch("openface_mixer.theme._saved_folds",
+                        return_value={"STATUS": True, "MIX": True}):
+            w = app.MainWindow(self.w.dev)
+        try:
+            w.settings_btn.setChecked(True)
+            w.show()
+            self.settle()
+            self.assertFalse(w.settings.eng_btn.isHidden())
+            w.settings.show_tab("files")
+            self.settle()
+            self.assertTrue(w.settings.reset_btn.isVisible())
+        finally:
+            w.close()
+            w.deleteLater()
+            self.settle()
+
+    def test_a_section_elsewhere_still_folds(self):
+        from PySide6.QtWidgets import QLabel, QVBoxLayout
+        from openface_mixer.theme import Section
+        with mock.patch("openface_mixer.theme._saved_folds", return_value={}):
+            box = Section("EXAMPLE")
+        inner = QLabel("row")
+        QVBoxLayout(box).addWidget(inner)
+        box.show()
+        box.set_collapsed(True)
+        self.assertTrue(box.collapsed and inner.isHidden())
+        box.set_foldable(False)
+        self.assertFalse(box.collapsed or inner.isHidden())
+        box.deleteLater()
 
 
 class LightsTest(WindowCase):
@@ -48,19 +338,51 @@ class LightsTest(WindowCase):
         self.assertIn("Check driver", self.poll(hw="wrong-driver").hw_label.text())
         self.assertIn("Connecting", self.poll(hw="starting").hw_label.text())
 
-    def test_engine_and_sink(self):
+    def test_engine_status(self):
         from openface_mixer import theme
         cyan, red = theme.CYAN.name(), theme.RED.name()
         panel = self.poll(hw="active")
         self.assertEqual(dot(panel.eng_label.text()), cyan)
-        self.assertIsNone(dot(panel.sink_label.text()))             # linked: just the words
         panel = self.poll(processing=False, sink_linked=False)
         self.assertEqual(dot(panel.eng_label.text()), red)
-        self.assertEqual(dot(panel.sink_label.text()), red)
         panel = self.poll()                                         # no engine
         self.assertEqual(dot(panel.eng_label.text()), red)
         self.assertEqual(dot(self.w.status.text()), red)
         self.assertIn("Engine stopped", self.w.status.text())
+
+    def test_desktop_audio_hardware_link_status_and_tooltip(self):
+        from openface_mixer import theme
+        st = self.w.st
+        st["desktop_endpoints"] = [{
+            "id": "studio", "name": "Studio A", "layout": "quad",
+            "pairs": [4, 6], "enabled": True,
+            "inputs": [{"ch": 4, "stereo": False}, {"ch": 4, "stereo": True}],
+        }]
+        status = {"pipewire": True, "desktop_play_links": (1, 0),
+                  "desktop_capture_links": (1 << 8, 0, 0, 0, 0, 0)}
+        panel = self.poll(**status)
+        label = panel.desktop_audio_label
+        self.assertEqual(dot(label.text()), theme.RED.name())
+        self.assertIn("2 of 4 linked", label.text())
+        tip = label.toolTip()
+        self.assertIn("Input: Studio A: A1 1 — Linked", tip)
+        self.assertIn("Input: Studio A: A1 1/2 — Not linked", tip)
+        self.assertIn("Output: Studio A: A1 1/2 — Linked", tip)
+        self.assertIn("Output: Studio A: A1 3/4 — Not linked", tip)
+        status["desktop_play_links"] = (3, 0)
+        status["desktop_capture_links"] = (3 << 8, 0, 0, 0, 0, 0)
+        self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.CYAN.name())
+        st["desktop_endpoints"][0]["inputs"] = [
+            {"ch": 4, "stereo": False, "id": 0}, {"ch": 4, "stereo": False}]
+        status["desktop_capture_links"] = (1, 0, 0, 0, 0, 0)
+        tip = self.poll(**status).desktop_audio_label.toolTip()
+        self.assertIn("Input: Studio A: A1 1 (device AES L) — Linked", tip)
+        self.assertIn("Input: Studio A: A1 1 — Not linked", tip)
+        self.assertEqual(dot(self.poll(**{**status, "pipewire": False})
+                             .desktop_audio_label.text()), theme.RED.name())
+        self.assertIn("Unknown", self.poll().desktop_audio_label.toolTip())
+        st["desktop_endpoints"] = []
+        self.assertEqual(dot(self.poll(**status).desktop_audio_label.text()), theme.MUTED)
 
     def test_no_ring_and_no_amber_anywhere(self):
         from PySide6.QtWidgets import QLabel
@@ -96,14 +418,15 @@ class LightsTest(WindowCase):
         self.assertNotIn(theme.WARN.name(), text)
 
     def test_digiface_profile_lights(self):
-        from openface_mixer import theme
+        from openface_mixer import config, theme
         from openface_mixer.devices import DEVICES
         from openface_mixer.hardware import Hardware
         from openface_mixer.model import default_state
         from openface_mixer.settings_panel import SettingsPanel
         dev = DEVICES["digiface"]
         with mock.patch("openface_mixer.updater.install_source", return_value=None):
-            panel = SettingsPanel(Hardware(dev.alsa_card), dev, default_state())
+            panel = SettingsPanel(Hardware(dev.alsa_card), dev,
+                                  config.ready_state(default_state(), dev))
         self.addCleanup(panel.deleteLater)
         panel.update_profile(None, None, False)
         self.assertEqual(dot(panel.profile.text()), theme.MUTED)
@@ -136,7 +459,8 @@ class FoldTest(WindowCase):
 
     def test_the_title_folds_and_unfolds(self):
         play, out = self.w.row_play, self.w.row_out
-        strip, other = play.strips[0], out.strips[0]
+        strip = play.strips[0]
+        other = next(s for s in out.strips if not s.isHidden())
         before = other.fader.height()
         shown = [w for w in strip.findChildren(QWidget) if w.isVisible()]
         self.click(play.fold_btn)
@@ -290,8 +614,7 @@ class FoldTest(WindowCase):
 
 
 class PanelTest(WindowCase):
-    """EQ and Dynamics open in the row, right of their strip; Reverb / Echo at the end of the
-    outputs row."""
+    """EQ and Dynamics float; Reverb / Echo remains at the end of the outputs row."""
     device = "ff802"
 
     def setUp(self):
@@ -317,25 +640,19 @@ class PanelTest(WindowCase):
         lay = row.scroll.widget().layout()
         return [lay.itemAt(i).widget() for i in range(lay.count()) if lay.itemAt(i).widget()]
 
-    def test_a_panel_is_in_the_row_right_of_its_strip(self):
+    def test_channel_panels_are_independent_windows(self):
         row = self.w.row_in
         first, strip, after = row.strips[:3]
         before = after.x()
         dyn = self.open(strip, "dyn")
         eq = self.open(strip, "eq")
-        self.assertEqual(self.order(row)[:5], [first, strip, eq, dyn, after])   # EQ comes first
-        self.assertIs(QApplication.activeWindow(), self.w)          # no window came and went
-        self.assertEqual([t for t in QApplication.topLevelWidgets() if t.isVisible()], [self.w])
+        self.assertEqual(self.order(row)[:3], [first, strip, after])
         for panel in (eq, dyn):
-            self.assertFalse(panel.isWindow())
-            self.assertIs(panel.window(), self.w)
+            self.assertTrue(panel.isWindow())
             self.assertTrue(panel.isVisible())
-            self.assertEqual(panel.height(), strip.height())
-        self.assertEqual(eq.tag.text(), strip.name)
-        self.assertGreater(eq.x(), strip.geometry().right())
-        self.assertGreater(dyn.x(), eq.geometry().right())
-        self.assertEqual(after.x(), before + eq.width() + dyn.width() + 2 * row.strips[1].x()
-                         - 2 * first.width())                       # moved right, same gaps
+            self.assertIn(strip.name, panel.windowTitle())
+            self.assertIsNotNone(panel.presets_btn.menu())
+        self.assertEqual(after.x(), before)
         self.assertFalse(row.scroll.verticalScrollBar().isVisible())
         self.assertIn("#f5f8fa", strip.eq_btn.styleSheet())         # the white edge: it is open
         self.assertNotIn("#f5f8fa", first.eq_btn.styleSheet())
@@ -351,8 +668,8 @@ class PanelTest(WindowCase):
         vocal, out = self.w.row_in.strips[0], self.w.row_out.strips[2]
         panels = [self.open(vocal, "eq"), self.open(out, "dyn"), self.open(out, "eq")]
         self.assertTrue(all(p.isVisible() for p in panels))
-        self.assertEqual(self.order(self.w.row_out)[2:5], [out, panels[2], panels[1]])
-        panels[0].findChild(QToolButton, "fxclose").click()         # its × button
+        self.assertNotIn(panels[2], self.order(self.w.row_out))
+        panels[0].close()
         self.settle()
         self.assertEqual(set(self.w.fx_panels), {("dyn", out.key), ("eq", out.key)})
         panels[1].switches["dyn"].click()                           # the panel edits its strip
@@ -364,13 +681,15 @@ class PanelTest(WindowCase):
         strip, other = self.w.row_in.strips[0], self.w.row_in.strips[4]
         eq = self.open(strip, "eq")
         self.open(other, "dyn")
+        eq.activateWindow()
+        self.settle()
         eq.switches["lc"].setFocus()                                # the keyboard is in the EQ
         QTest.keyClick(eq.switches["lc"], Qt.Key_Escape)
         self.settle()
         self.assertEqual(set(self.w.fx_panels), {("dyn", other.key)})
         self.assertIs(self.w.focusWidget(), strip.eq_btn)           # back on the button
         eq = self.open(strip, "eq")
-        self.assertIs(self.w.focusWidget(), eq)                     # a new panel has the keyboard
+        self.assertIs(QApplication.focusWidget(), eq)               # a new panel has the keyboard
         QTest.keyClick(eq, Qt.Key_W, Qt.ControlModifier)
         self.settle()
         self.assertEqual(set(self.w.fx_panels), {("dyn", other.key)})
@@ -398,7 +717,9 @@ class PanelTest(WindowCase):
         self.w.fx_btn.click()
         self.settle()
         unit = self.w.fx_panels[("unit", "")]
-        self.assertEqual([t for t in QApplication.topLevelWidgets() if t.isVisible()], [self.w])
+        self.assertEqual({t for t in QApplication.topLevelWidgets() if t.isVisible()},
+                         {self.w} | ({self.w.settings_window}
+                                     if self.w.settings_window.is_open() else set()))
         self.assertEqual(self.w.tabs.currentIndex(), 0)             # the mixer is shown
         self.assertFalse(out.folded)                                # and the row unfolded
         self.assertIs(self.order(out)[-1], unit)
@@ -407,9 +728,11 @@ class PanelTest(WindowCase):
         self.assertGreater(out.scroll.horizontalScrollBar().value(), 0)     # scrolled into view
         dyn = self.open(out.strips[-1], "dyn")                      # the strip's own come first
         eq = self.open(out.strips[-1], "eq")
-        self.assertEqual(self.order(out)[-4:], [out.strips[-1], eq, dyn, unit])
+        self.assertIs(self.order(out)[-1], unit)
+        self.assertTrue(eq.isWindow() and dyn.isWindow())
         self.w.rebuild_all()
-        self.assertEqual(self.order(out)[-4:], [out.strips[-1], eq, dyn, unit])
+        self.assertIs(self.order(out)[-1], unit)
+        self.assertTrue(eq.isVisible() and dyn.isVisible())
         unit.rv_on.click()
         self.assertTrue(self.w.st["hw"]["fx"]["reverb"]["on"])
         unit.rv_on.click()
@@ -441,11 +764,12 @@ class PanelTest(WindowCase):
         self.assertEqual(unit.mapTo(out.scroll.viewport(), QPoint()).x(), 4)
         self.assertEqual(out.scroll.verticalScrollBar().value(), 0)
         last = row.strips[-1]
+        before = row.scroll.horizontalScrollBar().value()
         dyn = self.open(last, "dyn")                                    # the strip comes first
-        self.assertEqual(last.visibleRegion().boundingRect().width(), last.width())
-        self.assertFalse(dyn.visibleRegion().isEmpty())
+        self.assertEqual(row.scroll.horizontalScrollBar().value(), before)
+        self.assertTrue(dyn.isWindow() and dyn.isVisible())
 
-    def test_folding_a_row_closes_its_panels(self):
+    def test_folding_a_row_leaves_floating_panels_open(self):
         row, out = self.w.row_in, self.w.row_out
         strip = row.strips[0]
         self.open(strip, "eq")
@@ -454,7 +778,8 @@ class PanelTest(WindowCase):
         self.settle()
         row.fold_btn.click()
         self.settle()
-        self.assertEqual(set(self.w.fx_panels), {("dyn", out.strips[0].key), ("unit", "")})
+        self.assertEqual(set(self.w.fx_panels), {("eq", strip.key),
+                                                 ("dyn", out.strips[0].key), ("unit", "")})
         self.assertFalse(strip.eq_btn.isVisible())
         with mock.patch("openface_mixer.app.QMenu") as menu:        # no EQ in the strip's menu
             self.w.strip_menu(strip, QPoint())
@@ -463,12 +788,12 @@ class PanelTest(WindowCase):
         self.assertNotIn("EQ…", added)
         out.fold_btn.click()
         self.settle()
-        self.assertEqual(self.w.fx_panels, {})
+        self.assertEqual(set(self.w.fx_panels), {("eq", strip.key), ("dyn", out.strips[0].key)})
         self.assertFalse(self.w.fx_btn.isChecked())
         row.fold_btn.click()                                        # unfolding opens nothing
         out.fold_btn.click()
         self.settle()
-        self.assertEqual(self.w.fx_panels, {})
+        self.assertEqual(set(self.w.fx_panels), {("eq", strip.key), ("dyn", out.strips[0].key)})
         self.assertEqual((row.docks, out.docks), ({}, {}))
 
     def test_panels_stay_when_the_strips_are_rebuilt(self):
@@ -487,7 +812,8 @@ class PanelTest(WindowCase):
         self.assertEqual(set(self.w.fx_panels), {("dyn", keep.key), ("eq", keep.key)})
         strip = self.w.strips[keep.key]
         self.assertIsNot(strip, keep)
-        self.assertEqual(self.order(row)[:3], [strip, eq, dyn])     # in the order they were in
+        self.assertNotIn(eq, self.order(row))
+        self.assertNotIn(dyn, self.order(row))
         eq.close()
         self.settle()
         self.assertTrue(dyn.isVisible())
@@ -496,10 +822,10 @@ class PanelTest(WindowCase):
         self.w.st["custom_names"] = True
         self.addCleanup(self.w.st["names"].pop, keep.key)
         self.w.rebuild_all()
-        self.assertEqual(dyn.tag.text(), "Kick")
+        self.assertIn("Kick", dyn.windowTitle())
         self.w.set_color(self.w.strips[keep.key], "#56e39f")
         self.addCleanup(lambda: self.w.set_color(self.w.strips[keep.key], None))
-        self.assertIn("#56e39f", dyn.tag.styleSheet())
+        self.assertTrue(dyn.isVisible())
         dyn.switches["al"].click()                                  # still edits its channel
         self.assertTrue(self.w.st["hw"]["fx"]["in"][keep.channels[0]]["al"])
         dyn.switches["al"].click()
@@ -507,6 +833,7 @@ class PanelTest(WindowCase):
     def test_a_rebuild_leaves_the_row_scrolled_where_it_was(self):
         row = self.w.row_in
         strip = row.strips[20]
+        row.scroll.horizontalScrollBar().setValue(600)
         eq = self.open(strip, "eq")
         bar = row.scroll.horizontalScrollBar()
         at = bar.value()
@@ -518,51 +845,42 @@ class PanelTest(WindowCase):
         self.assertEqual(bar.value(), at)                           # at once: nothing jumps
         self.settle()
         self.assertEqual(bar.value(), at)
-        self.assertEqual(eq.tag.text(), "Snare")
-        self.assertEqual(eq.visibleRegion().boundingRect().width(), eq.width())
+        self.assertIn("Snare", eq.windowTitle())
+        self.assertTrue(eq.isVisible())
 
-    def test_a_panel_fits_a_low_row_and_a_tall_one(self):
-        from openface_mixer import theme
+    def test_floating_panels_are_independent_of_row_height(self):
         strip = self.w.row_in.strips[0]
         eq, dyn = self.open(strip, "eq"), self.open(strip, "dyn")
         self.w.fx_btn.click()
         self.settle()
         unit = self.w.fx_panels[("unit", "")]
-        self.assertLess(strip.height(), 200)                        # three rows in 720 pixels
-        self.assertTrue(eq.low and dyn.low and unit.low)
-        for panel in (eq, dyn, unit):                               # no higher than the strips
-            self.assertLessEqual(panel.minimumSizeHint().height(), strip.minimumSizeHint().height())
-            self.assertEqual(panel.height(), strip.height())
-        wide, dyn_wide = eq.width(), dyn.width()
-        self.w.row_play.set_folded(True)                            # the open rows get its height
-        self.settle()
-        self.assertGreater(strip.height(), 250)
-        self.assertFalse(eq.low or unit.low)
-        for panel in (eq, unit):                    # the tall layout fits where it is used
-            self.assertLessEqual(panel.minimumSizeHint().height(), theme.px(panel.TALL))
-        self.assertLess(eq.width(), wide)                           # the curve is over the knobs
-        self.assertEqual(eq.height(), strip.height())
-        self.assertGreater(dyn.curve.width(), 150)
+        sizes = (eq.size(), dyn.size())
+        self.assertTrue(eq.isWindow() and dyn.isWindow())
+        self.assertFalse(unit.isWindow())
         self.addCleanup(lambda: (self.w.resize(1280, 720), self.settle()))
-        self.w.resize(1280, 1080)                                   # three rows of 1080 pixels
-        self.w.row_play.set_folded(False)
+        self.w.resize(1280, 1080)
         self.settle()
-        self.assertGreater(strip.height(), 290)
-        self.assertFalse(eq.low or dyn.low or unit.low)
-        self.assertLessEqual(dyn.minimumSizeHint().height(), theme.px(dyn.TALL))
-        self.assertLess(dyn.width(), dyn_wide - 40)                 # three rows of knobs: narrower
-        self.assertEqual(dyn.height(), strip.height())
-        self.w.resize(1280, 720)
-        self.settle()
-        self.assertTrue(eq.low and dyn.low and unit.low)
-        self.assertEqual((eq.width(), dyn.width()), (wide, dyn_wide))
+        self.assertEqual((eq.size(), dyn.size()), sizes)
+        self.assertTrue(eq.isVisible() and dyn.isVisible())
+        for panel in (eq, dyn):
+            self.assertLessEqual(panel.width(), panel.screen().availableGeometry().width())
+            self.assertLessEqual(panel.height(), panel.screen().availableGeometry().height())
+            panel.resize(240, 150)
+            self.settle()
+            controls = ([panel.presets_btn, panel.reset_btn] + list(panel.knobs.values()) +
+                        list(panel.switches.values()) + panel.findChildren(QComboBox))
+            for control in controls:
+                panel.scroll.ensureWidgetVisible(control)
+                self.settle()
+                self.assertTrue(panel.scroll.viewport().rect().contains(
+                    control.mapTo(panel.scroll.viewport(), control.rect().center())))
 
 
 class RoomEqTest(WindowCase):
     """The UCX II's Room EQ is too tall for a row: it stays a window of its own."""
     device = "ucx2"
 
-    def test_room_eq_is_a_window_and_eq_is_not(self):
+    def test_room_eq_and_channel_eq_are_separate_windows(self):
         out = self.w.row_out.strips[0]
         self.w.open_fx_panel(out, "room")
         self.w.open_fx_panel(out, "eq")
@@ -573,17 +891,17 @@ class RoomEqTest(WindowCase):
         self.assertGreaterEqual(room.height(), room.layout().sizeHint().height())
         self.assertGreater(room.height(), 350)                      # three rows of knobs
         self.assertIn(out.name, room.windowTitle())
-        self.assertFalse(eq.isWindow())
-        self.assertEqual(list(self.w.row_out.docks), [eq])
+        self.assertTrue(eq.isWindow())
+        self.assertEqual(list(self.w.row_out.docks), [])
         self.w.open_fx_panel(out, "room")                           # again: the same window
         self.assertIs(self.w.fx_panels[("room", out.key)], room)
         self.w.row_out.set_folded(True)                             # folding leaves the window
         self.settle()
         self.addCleanup(self.w.row_out.set_folded, False)
-        self.assertEqual(set(self.w.fx_panels), {("room", out.key)})
+        self.assertEqual(set(self.w.fx_panels), {("room", out.key), ("eq", out.key)})
         QTest.keyClick(room, Qt.Key_Escape)
         self.settle()
-        self.assertEqual(self.w.fx_panels, {})
+        self.assertEqual(set(self.w.fx_panels), {("eq", out.key)})
 
 
 class NoEffectsTest(WindowCase):
@@ -614,31 +932,20 @@ class ShortcutListTest(WindowCase):
         from openface_mixer.settings_panel import SHORTCUTS
         return [(where, keys, what) for where, rows in SHORTCUTS for keys, what in rows]
 
-    def test_the_list_is_closed_until_asked_for(self):
+    def test_the_list_is_on_the_about_tab(self):
         panel = self.w.settings
         self.w.settings_btn.setChecked(True)
-        self.w.sidebar.set_open(True, animate=False)
+        panel.reveal(panel.keys_list)
         self.settle()
-        box = panel.keys_btn.parentWidget()
-        self.assertIs(panel.layout().itemAt(panel.layout().count() - 2).widget(), box)  # last
+        box = panel.keys_box
         self.assertEqual(box.title_text(), "KEYBOARD SHORTCUTS")
-        self.assertTrue(panel.keys_list.isHidden())
-        self.assertEqual(panel.keys_btn.text(), "Show")
-        closed = box.height()
-        panel.keys_btn.click()
-        self.settle()
+        self.assertEqual(panel.current_tab(), "about")
+        self.assertFalse(box.collapsed)
         self.assertTrue(panel.keys_list.isVisible())
-        self.assertEqual(panel.keys_btn.text(), "Hide")
-        self.assertEqual(panel.keys_btn.accessibleName(), "Hide keyboard shortcuts")
-        self.assertGreater(box.height(), closed + 200)
-        self.assertFalse(panel.keys_list.visibleRegion().isEmpty())     # scrolled into view
         for _where, keys, what in self.listed():
             self.assertIn(keys, panel.keys_list.text())
             self.assertIn(what.replace("'", "&#x27;"), panel.keys_list.text())
-        panel.keys_btn.click()
-        self.settle()
-        self.assertTrue(panel.keys_list.isHidden())
-        self.assertEqual(box.height(), closed)
+        panel.show_tab("interface")
 
     def test_every_window_shortcut_is_listed(self):
         from PySide6.QtGui import QShortcut

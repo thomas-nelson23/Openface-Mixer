@@ -10,7 +10,7 @@ from array import array
 from pathlib import Path
 from unittest import mock
 
-from openface_mixer import config, control_room, model as m
+from openface_mixer import config, control_room, model as m, sinks
 from openface_mixer.devices import DEVICES
 
 
@@ -159,6 +159,50 @@ class StateFileTest(unittest.TestCase):
         self.assertEqual(list(self.dir.iterdir()), [])
         self.usable(st)
 
+    def test_a_new_mix_has_the_one_desktop_output_every_interface_had(self):
+        for key in ("digiface", "raydat"):
+            dev = DEVICES[key]
+            st, _ = config.load_state(dev)
+            self.assertEqual([(e["name"], e["layout"], e["pairs"], e["enabled"], e["inputs"])
+                              for e in st["desktop_endpoints"]],
+                             [(sinks.default_list(dev)[0]["name"], "stereo",
+                               [sinks.default_pair(dev)], True, [])], key)
+
+    def test_a_mix_from_before_desktop_audio_keeps_its_sinks_and_sources(self):
+        """What an upgrade from 0.4.0 finds: st["sinks"], and no desktop devices yet."""
+        dev = DEVICES["digiface"]
+        old = good_state()
+        old.pop("desktop_endpoints", None)
+        old["sinks"] = sinks.default_list(dev) + [
+            {"kind": "sink", "ch": 2, "stereo": True, "name": "Music"},
+            {"kind": "source", "ch": 15, "stereo": False, "name": "Mic"},
+            {"kind": "source", "ch": 0, "stereo": True, "name": "Line"}]
+        self.path.write_text(saved(old))
+        st, problem = config.load_state()
+        self.assertIsNone(problem)
+        devices = st["desktop_endpoints"]
+        self.assertEqual([(e["name"], e["layout"], e["pairs"], e["inputs"]) for e in devices], [
+            ("Openface Mixer Playback", "stereo", [0], []),
+            ("Music", "stereo", [2], []),
+            ("Mic", "none", [], [{"ch": 15, "stereo": False}]),
+            ("Line", "none", [], [{"ch": 0, "stereo": True}])])
+        # the outputs keep the node names the desktop knows them by
+        self.assertEqual([sinks.playback_node_name(e, dev) for e in devices[:2]],
+                         ["openface_mixer_playback", "openface_mixer_play_3_4"])
+        text = sinks.file_text(st["sinks"], dev, desktop_endpoints=devices)
+        self.assertIn("sink-device openface_mixer_playback stereo 0 1 0 1 0 1 "
+                      "Openface Mixer Playback\n", text)
+        self.assertIn("ofm:Mic Input AD2 8\n", text)
+        # saved and read again, they are the same devices: nothing is converted twice
+        config.save_state(st)
+        self.assertEqual(config.load_state()[0]["desktop_endpoints"], devices)
+
+    def test_desktop_devices_that_were_all_removed_stay_removed(self):
+        st = good_state()
+        st["desktop_endpoints"] = []
+        self.path.write_text(saved(st))
+        self.assertEqual(config.load_state()[0]["desktop_endpoints"], [])
+
     def test_round_trip(self):
         st = good_state()
         config.save_state(st)
@@ -259,6 +303,8 @@ class DeviceStateTest(unittest.TestCase):
                 self.assertIsNone(problem)
                 both = dev.all_channels("play") & dev.all_channels("out")
                 self.assertEqual(self.routes(st), {("play", c, c) for c in both})
+                self.assertEqual([e["pairs"] for e in st["desktop_endpoints"]],
+                                 [[sinks.default_pair(dev)]])
                 config.matrix_file_bytes(st, dev)
 
     def test_sends_on_channels_the_interface_lacks_are_cleared(self):
@@ -333,24 +379,6 @@ class DeviceChoiceTest(unittest.TestCase):
                 self.assertIsNone(config.load_device_choice())
 
 
-class LauncherTest(unittest.TestCase):
-    def test_installed_copy_uses_its_own_prefix(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            prefix = Path(tmp).resolve()
-            cmd = prefix / "bin" / "openface-mixer"
-            module = prefix / "share" / "openface-mixer" / "openface_mixer" / "config.py"
-            with mock.patch.object(config, "__file__", str(module)), \
-                    mock.patch.object(config.shutil, "which", lambda name: None):
-                self.assertEqual(config.launcher(), "openface-mixer")    # nothing installed
-                cmd.parent.mkdir()
-                cmd.write_text("#!/bin/sh\n")
-                self.assertEqual(config.launcher(), str(cmd))
-
-    def test_checkout_uses_path(self):
-        with mock.patch.object(config.shutil, "which", lambda name: f"/opt/bin/{name}"):
-            self.assertEqual(config.launcher(), "/opt/bin/openface-mixer")
-
-
 class UiScaleTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -377,15 +405,18 @@ class UiScaleTest(unittest.TestCase):
         self.assertEqual(config.load_ui_scale(), config.UI_SCALE_MIN)
 
     def test_window_kept_beside_scale(self):
-        self.assertEqual(config.load_window(), (None, True))
+        self.assertEqual(config.load_window(), (None, False))   # settings start closed
         config.save_ui_scale(1.25)
-        config.save_window(1400, 900, False)
-        self.assertEqual(config.load_window(), ([1400, 900], False))
+        config.save_window(1400, 900, True)
+        self.assertEqual(config.load_window(), ([1400, 900], True))
         self.assertEqual(config.load_ui_scale(), 1.25)
         config.save_ui_scale(1.5)
+        self.assertEqual(config.load_window(), ([1400, 900], True))
+        config.save_window(1400, 900, False)
         self.assertEqual(config.load_window(), ([1400, 900], False))
-        config.UI_FILE.write_text(json.dumps({"window": "big"}))
-        self.assertEqual(config.load_window(), (None, True))
+        # the slide-out panel's "sidebar" (open from the start) is not the window's
+        config.UI_FILE.write_text(json.dumps({"window": "big", "sidebar": True}))
+        self.assertEqual(config.load_window(), (None, False))
 
     def test_update_choices(self):
         self.assertEqual(config.load_update_prefs(), (True, "releases"))

@@ -16,8 +16,6 @@ shared memory and config files, so several can run at once.
         ▼                           │
  openface-mixer-engine (C) ──libusb, interface 1──▶ Digiface DSP mixer (2048 nodes, output faders)
         │                  ◀──level meters (EP 0x84)──
-        └─ desktop sinks and sources ──PipeWire links──▶ Digiface playback and input channels
-           (sinks.conf, written by the GUI; by default "Openface Mixer Playback" on playback 1/2)
 ```
 
 ## Engine (`engine/openface-mixer-engine.c`)
@@ -44,29 +42,38 @@ of the engine is the same for all of them.
   the last read it drops to `meter_idle_us`, once a second, only so that `hw_levels` stays
   true (the USB Firefaces ten times a second: their meter request also keeps the device's
   MIDI port awake). The first read of a GUI that comes back wakes the thread at the next tick.
-- It loads one `libpipewire-module-loopback` per desktop sink or source in the device's
-  `sinks.conf` (by default only the **Openface Mixer Playback** sink, on the driver's first two
-  playback channels) and links each to the interface's Pro Audio ports: a sink's two outputs to
-  `playback_AUXn`, a source's input or inputs from `capture_AUXn`, where n is the channel's
-  place among the driver's PCM channels at the current speed. The GUI works those out
-  (`sinks.py`; they differ from the mixer's channel numbers on the RayDAT and the AIO), so a
-  line of the file is `sink|source NODE.NAME L1 R1 L2 R2 L4 R4 description`, with -1 where the
-  interface lacks the channel at that speed: the engine leaves that one out there and makes it
-  again at a rate that has it. The interface's nodes are matched by node name prefix
-  (`alsa_output.usb-RME_Digiface_USB`, `alsa_input.` for capture; the HDSPe cards and USB
-  Firefaces by their ALSA card name, the FireWire Firefaces by the unit's GUID in the node
-  name), re-linking on hotplug or profile changes. The GUI writes the file when the list
-  changes and counts up `pw_reload`; the engine reads it again, keeps the modules whose line
-  did not change and makes or removes the others. A missing or damaged file means the default
-  sink, as before the list. No audio passes through the engine itself.
+- Each named Desktop Audio device has a playback layout (Mono, Stereo … Cube, or `none` for an
+  input-only device) with its output channels, and capture inputs. The Desktop Audio tab edits
+  them in place as cards, outputs and inputs in two lists. Each device exposes an `Audio/Sink`
+  and an `Audio/Source` node for the directions it has. A separate internal filter connects
+  both to the interface. The app writes `sink-device` (or, for an input-only device,
+  `duplex-device NAME none 0`) and `source-device` records for each enabled endpoint in
+  `sinks.conf`; a mono `sink-device` has one channel and `-1` for its right PCM channels.
+  Disabled devices retain their assignments but create no input or output ports.
+  Desktop Audio descriptions and ports are prefixed with the engine's device key (for example,
+  `ufx3:`); only one physical unit per key is supported, so same-model instance suffixes are not
+  used.
+- Each sink's monitor ports route through the internal filter to the assigned RME PCM playback
+  channels, and each source receives hardware capture (not DSP submixes) through that filter.
+  A source supports at most 32 input channels. The PipeWire
+  process callback applies independent recording gain to each selected capture source. Gain
+  updates use shared memory without rebuilding nodes; `capture-levels.conf` saves them for an
+  engine started without the GUI. The engine remaps hardware links at each sample rate and
+  reconnects after PipeWire or the interface returns. Ports remain visible but unlinked when
+  their selected channels are unavailable. Applications connect manually to the device ports.
+  A changed selection rebuilds the routing filter and drops its application links; PipeWire
+  restarts also remove them.
 - It runs as a systemd **user service**: `openface-mixer-engine` for the Digiface,
   `openface-mixer-engine@KEY` (`@ff802`, `@raydat` and so on) for the others. The GUI starts the
-  service of the device it opens and enables it for every login once the engine reports the
-  interface as active (`Engine.enable`), so no engine or sink runs for hardware that was never
-  connected. The units start after PipeWire (`After=`) but neither need nor start it (no
-  `Requires=` or `Wants=`, so a JACK-only setup keeps PipeWire off), and are enabled for
-  `default.target`, so the hardware mixer comes up at login without PipeWire too; `install.sh` moves the links an older install made under
-  `pipewire.service.wants`. At startup it loads the
+  engine for the selected device when the app opens. After exit the engine stays, holding the
+  interface's mix and the Desktop Audio devices, with or without streams or PipeWire; only an
+  engine that never found its interface and has no desktop ports assigned is asked to leave
+  (it waits for external playback links to disappear first). The GUI enables the device's
+  user service at login once it has seen the interface, or when Desktop Audio devices are
+  enabled, and never disables it; installation restarts the engines that run or are enabled
+  and enables those with saved Desktop Audio devices.
+  The units are ordered after PipeWire (`After=`)
+  but neither require nor start it. At startup the engine loads the
   device's `matrix.bin` (gain matrix, output gains and device settings), which the GUI keeps up
   to date; files from before the 94-channel layout are expanded into place. A file it does not
   recognise (another format, cut short, or with anything left over) is ignored as a whole
@@ -76,12 +83,8 @@ of the engine is the same for all of them.
   file for as long as it lives, so the kernel drops the lock however the engine ends. A second
   engine waits a second for the first to go, then says so in one line and exits with status 3,
   which the units list under `RestartPreventExitStatus`.
-- PipeWire is optional: without it the engine runs the hardware mixer, meters and status as
-  usual, says once that PipeWire is not running and tries to connect again every second
-  (`pw_tick`, on the 20 ms timer). When PipeWire goes away the engine drops its sinks, sources,
-  links and connection and goes on the same way. Once PipeWire is back it connects in the same
-  process and makes the sinks and sources again; the device stays open and the mix is not sent
-  again. `pw_connected`, `pw_nodes` and `pw_linked` in the shared memory tell the GUI.
+- PipeWire is optional to the hardware mixer. If it is running, the engine creates the selected
+  virtual playback device and links its channels to the corresponding RME playback ports.
 - The Fireface 802 can't report its DSP state, so on every (re)connect the engine sends the whole
   mix and all settings, about 3,700 transactions, 10 ms of them per tick so the meters and the
   heartbeat keep running (over USB, the same as register writes, spread over the ticks the MIDI
@@ -100,7 +103,7 @@ the card's own numbers up to 19.
 
 | Field | Writer | Meaning |
 | --- | --- | --- |
-| header (64 bytes) | engine | magic `OFMX`, version, heartbeat, sample rate, pid, desktop sinks and sources all linked |
+| header (64 bytes) | engine | magic `OFMX`, version, heartbeat, sample rate, pid, legacy PipeWire link status |
 | `gui_heartbeat` (header) | GUI | counted up with every meter read; while it moves, the engine reads the device's meters at full rate |
 | `hw_state`, `hw_nodes`, `hw_levels` | engine | hardware mixer status, routes in use, meters live |
 | `gain[94][188]` | GUI | linear send gains, with pan, source mute and solo folded in |
@@ -109,8 +112,8 @@ the card's own numbers up to 19.
 | `rms_src`, `rms_out`, `over_src`, `over_out` (after `dev_cmd`) | engine raises, GUI zeroes | RMS levels where the device reports them (Digiface, USB Firefaces; HDSPe inputs and playback), and full-scale samples in a row where it counts them (HDSPe) |
 | `dev_status`, `dev_status2` (header) | engine | device status (802: sync status register; 800: its two status quadlets) |
 | `dev_config`, `dev_cmd[4096]` | GUI | 802 configuration register and setting commands (0 = unused); 800: `dev_cmd[0..2]` are the configuration quadlets, sent while `dev_config` is 1 |
-| `pw_reload` | GUI | counted up after the GUI writes `sinks.conf`; the engine reads it again |
-| `pw_connected`, `pw_nodes`, `pw_linked` | engine | connected to PipeWire; desktop sinks and sources made at this rate; how many of them are linked |
+| `pw_reload` | GUI | legacy counter; no longer written by the app |
+| `pw_connected`, `pw_nodes`, `pw_linked` | engine | PipeWire connection state; `pw_nodes` counts virtual sinks and `pw_linked` remains zero |
 
 No locks are used: 32-bit float stores are atomic on the supported platforms, and a torn meter
 reset costs at most one missed peak. The engine never blocks on the GUI.
@@ -120,18 +123,19 @@ reset costs at most one missed peak. The engine never blocks on the GUI.
 ```
 app.MainWindow
  ├─ model.py        state dict  ──compute_matrix()──▶ engine.write_matrix()
- ├─ presets.py      PresetBank (8 slots) + mix file import/export
+ ├─ presets.py      PresetBank (8 slots), shared channel FX presets + mix file import/export
  ├─ widgets.py      Strip = name tag + Knob + S/M/ST buttons + Fader + Meter + readouts
- │                  Row = a title that folds the row + its Strips + the effects panels open in it
+ │                  Row = a title that folds the row + its Strips + docked global FX panel
  ├─ matrix_view.py  grid editor for the same sends
  ├─ fx.py / fx_panels.py  TotalMix FX effects (802, UFX, UCX II): model and commands / EQ, D, FX panels
  ├─ settings_panel  hardware.Hardware (amixer)  /  hardware.pw_digiface_card (pactl)
  │                  hardware.pw_clock, set_pw_clock (pw-metadata: PipeWire's rate and buffer)
- ├─ sinks.py        the desktop sinks and sources (no Qt) ──config.save_sinks()──▶ sinks.conf
+ ├─ sinks.py        named duplex Desktop Audio device configuration (no Qt)
  ├─ remote_link.py  RemoteLink (UDP socket) ⇄ osc_remote.py (TotalMix Global OSC, no Qt)
+ ├─ mackie_link.py  optional ALSA MIDI bridge ⇄ mackie.py (surface focus and fader pickup)
  ├─ commands.py     lines a second start sends on the window's local socket (app.serve)
  ├─ tray_icon.py    Tray (QSystemTrayIcon) ⇄ tray.py (when it shows, menu, state; no Qt)
- └─ config.py       state.json / matrix.bin / presets.json / sinks.conf
+ └─ config.py       state.json / matrix.bin / presets.json / channel-fx-presets.json
 ```
 
 ### The mixer model
@@ -211,10 +215,9 @@ app.MainWindow
   to `state.json.bak` (the save before it, kept by `atomic_write`), and only then repairs what
   it can; the window says once which of the two happened. Everything outside the mix (names,
   control room, remote, device and effect settings) is put back to its default where its type
-  or range is wrong, so no file can stop the window from opening. The desktop sinks and sources
-  (`state["sinks"]`, not part of a mix) go through `sinks.checked()`: an entry that is damaged,
-  on channels the interface never has or on a channel an earlier one has is left out, and a
-  list that is not a list becomes the default. A preset slot that is
+  or range is wrong, so no file can stop the window from opening. `state["sinks"]` holds
+  desktop port names, `state["desktop_endpoints"]` holds named playback endpoints, and
+  `state["desktop_capture"]` holds selected mono inputs and stereo pairs. A preset slot that is
   damaged shows as empty; the next save keeps that `presets.json` as `presets.json.bak`.
 - **Replacing the mix** (recall, import, reset, restore) goes through `MainWindow.replace_mix`,
   which first writes the outgoing mix to `previous-mix.json` (one file, overwritten each time)
@@ -240,3 +243,10 @@ app.MainWindow
    has just come up, and the name of the Send to host is looked up on a thread
    (`RemoteLink.set_target`).
 6. Selecting another output pair re-pushes the matrix while anything is soloed.
+
+The experimental Mackie bridge runs in the window, not the C engine, and is off on launch.
+It exposes separate surface-facing and DAW-facing virtual MIDI ports. Hardware focus edits
+playback sends in the selected submix; DAW focus forwards surface MIDI and live DAW feedback.
+Fader pickup and touch handling keep focus and mapping changes from silently moving a different
+control. It does not change the hardware routing when focus changes, and port availability is
+not proof that either endpoint is connected.

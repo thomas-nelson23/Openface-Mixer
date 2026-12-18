@@ -1,143 +1,18 @@
-"""The strip menus' desktop outputs and inputs and the Clock section's PipeWire rate and buffer, on
-the real window offscreen (tests/test_controls.py WindowCase: the engine and the system are
-stubbed, the config is in a temporary folder). pw-metadata is stubbed: the command lines are
-checked, nothing is run."""
+"""The Clock section's PipeWire rate and buffer, on the real window offscreen.
+
+The engine and system are stubbed; pw-metadata is stubbed so no command is run.
+"""
 import subprocess
 import unittest
-from pathlib import Path
 from unittest import mock
 
-from tests.test_controls import QApplication, WindowCase
-
-if QApplication:
-    from PySide6.QtWidgets import QMenu
-
+from tests.test_controls import WindowCase
 
 HINT = "PipeWire's rate and buffer apply to every program and device."
 
 
-def menu_running(run):
-    """A QMenu whose exec() calls run(menu) instead of showing it."""
-    class Menu(QMenu):
-        def exec(self, *_args):
-            run(self)
-    return Menu
-
-
 def done(code=0, stderr=""):
     return subprocess.CompletedProcess([], code, "", stderr)
-
-
-class DesktopMenuTest(WindowCase):
-    def setUp(self):
-        from openface_mixer import config, sinks
-        self.sinks, self.config = sinks, config
-        self.assertNotEqual(config.CONFIG_DIR, Path.home() / ".config" / "openface-mixer")
-        self.w.st["sinks"] = sinks.default_list(self.w.dev)
-        self.w.save()
-        patch = mock.patch.object(self.w.engine, "reload_sinks")
-        self.reload = patch.start()
-        self.addCleanup(patch.stop)     # never patch.stopall: WindowCase's patches must stay
-
-    def strip(self, row, ch):
-        return next(s for s in row.strips if ch in s.channels)
-
-    def menu(self, strip, pick=None, answer=("Music", True)):
-        """The texts of the strip menu's actions; triggers the one starting with pick."""
-        from openface_mixer import app
-        texts = []
-
-        def run(menu):
-            actions = [a for a in menu.actions() if not a.isSeparator() and not a.menu()]
-            texts.extend(a.text() for a in actions)
-            if pick:
-                next(a for a in actions if a.text().startswith(pick)).trigger()
-
-        with mock.patch.object(app, "QMenu", menu_running(run)), \
-                mock.patch.object(app.QInputDialog, "getText", return_value=answer) as ask:
-            self.w.strip_menu(strip, None)
-        self.settle()
-        self.asked = ask
-        return [t for t in texts if "desktop" in t]
-
-    def conf(self):
-        return self.config.sinks_file(self.w.dev).read_text().splitlines()[1:]
-
-    def test_the_playback_sink_and_another(self):
-        w = self.w
-        first = self.strip(w.row_play, 1)
-        self.assertEqual(self.menu(first), ["Rename desktop output “Openface Mixer Playback”…",
-                                            "Remove desktop output “Openface Mixer Playback”"])
-        third = self.strip(w.row_play, 3)        # mono or stereo, the sink takes the pair
-        self.assertEqual(self.menu(third), ["Add desktop output…"])
-        self.menu(third, "Add desktop output")
-        self.assertEqual(self.asked.call_args.kwargs["text"], "Playback AD1 3/4")
-        self.assertEqual(self.asked.call_args.args[2], "Name for playback AD1 3/4 in the "
-                         "desktop's sound settings (shown after “Openface”):")
-        self.assertEqual(w.st["sinks"][-1], {"kind": "sink", "ch": 2, "stereo": True,
-                                             "name": "Music"})
-        self.assertEqual(self.conf()[-1], "sink openface_mixer_play_3_4 2 3 2 3 2 3 Openface Music")
-        self.reload.assert_called_once_with()
-        self.menu(third, "Rename desktop output", ('  Mus"ic 2 ', True))
-        self.assertEqual(self.asked.call_args.kwargs["text"], "Music")
-        self.assertEqual(self.conf()[-1], "sink openface_mixer_play_3_4 2 3 2 3 2 3 Openface Music 2")
-        self.menu(first, "Rename desktop output")     # the prefix is not offered for typing
-        self.assertEqual(self.asked.call_args.kwargs["text"], "Mixer Playback")
-        self.assertEqual(self.conf()[0].split(" ", 2)[:2], ["sink", "openface_mixer_playback"])
-        self.menu(first, "Remove desktop output")
-        self.menu(third, "Remove desktop output")
-        self.assertEqual((w.st["sinks"], self.conf()), ([], []))
-        self.assertEqual(self.reload.call_count, 5)
-        self.assertEqual(self.menu(first), ["Add desktop output…"])
-
-    def test_the_strip_and_its_desktop_output_share_a_name(self):
-        w = self.w
-        w.st["names"] = {}          # the window is shared: other tests named strips
-        third = self.strip(w.row_play, 3)
-        self.menu(third, "Add desktop output", ("Music", True))
-        self.menu(third, "Rename desktop output", ("Game", True))
-        self.assertEqual(w.st["names"][third.key], "Game")
-        self.menu(self.strip(w.row_play, 3), "Rename…", ("Taiko", True))
-        self.settle()
-        w.save()
-        self.assertEqual(self.conf()[-1],
-                         "sink openface_mixer_play_3_4 2 3 2 3 2 3 Openface Taiko")
-        self.menu(self.strip(w.row_play, 3), "Rename…", ("", True))   # back to the standard name
-        self.assertEqual(w.st["sinks"][-1]["name"], "Taiko")
-        self.menu(self.strip(w.row_play, 5), "Rename…", ("Spare", True))   # no output there
-        self.assertEqual(w.st["sinks"][-1]["name"], "Taiko")
-
-    def test_cancel_or_an_empty_name_changes_nothing(self):
-        third = self.strip(self.w.row_play, 3)
-        for answer in (("Music", False), (' "" \t', True)):
-            self.menu(third, "Add desktop output", answer)
-        self.assertEqual(self.w.st["sinks"], self.sinks.default_list(self.w.dev))
-        self.reload.assert_not_called()
-
-    def test_inputs(self):
-        w = self.w
-        strip = self.strip(w.row_in, 5)
-        self.assertEqual(self.menu(strip), ["Add desktop input…"])
-        self.menu(strip, "Add desktop input", ("Chat", True))
-        entry = w.st["sinks"][-1]
-        self.assertEqual((entry["kind"], entry["ch"], entry["stereo"]),
-                         ("source", strip.channels[0], len(strip.channels) == 2))
-        self.assertIn(" Openface Chat", self.conf()[-1])
-        self.assertTrue(self.conf()[-1].startswith("source openface_mixer_in_"))
-        self.assertEqual(self.menu(strip), ["Rename desktop input “Openface Chat”…",
-                                            "Remove desktop input “Openface Chat”"])
-
-    def test_outputs_and_a_full_list_have_no_add(self):
-        self.assertEqual(self.menu(self.w.row_out.strips[0]), [])
-        self.w.st["sinks"] = [{"kind": "source", "ch": c, "stereo": False, "name": f"{c}"}
-                              for c in range(self.sinks.MAX)]
-        from openface_mixer import app
-        added = []
-        with mock.patch.object(app, "QMenu", menu_running(lambda m: added.extend(
-                a.isEnabled() for a in m.actions() if a.text() == "Add desktop output…"))):
-            self.w.strip_menu(self.strip(self.w.row_play, 3), None)
-        self.settle()
-        self.assertEqual(added, [False])
 
 
 class PipeWireClockTest(WindowCase):
@@ -173,7 +48,7 @@ class PipeWireClockTest(WindowCase):
         self.assertEqual(keys[-3:], ["PipeWire rate", "Buffer", HINT])
         self.assertIn("every program and every device, until PipeWire restarts",
                       p.pw_rate.toolTip())
-        p._show_pw_clock(None)                      # PipeWire is not running
+        p._show_pw_clock(None)
         self.assertFalse(p.pw_rate.isEnabled() or p.pw_quantum.isEnabled())
         p._show_pw_clock(dict(self.SETTINGS))
         self.assertTrue(p.pw_rate.isEnabled() and p.pw_quantum.isEnabled())
@@ -191,16 +66,16 @@ class PipeWireClockTest(WindowCase):
     def test_setting_and_auto(self):
         p = self.p
         p._show_pw_clock(dict(self.SETTINGS))
-        self.assertEqual(self.choose(p.pw_rate, 0), [])     # Auto while Auto: nothing written
+        self.assertEqual(self.choose(p.pw_rate, 0), [])
         self.reads.assert_not_called()
         self.assertEqual(self.choose(p.pw_rate, 96000),
                          [["pw-metadata", "-n", "settings", "0", "clock.force-rate", "96000"]])
         self.assertEqual(self.choose(p.pw_quantum, 128),
                          [["pw-metadata", "-n", "settings", "0", "clock.force-quantum", "128"]])
-        self.assertEqual(self.reads.call_count, 2)          # then what PipeWire has is shown
+        self.assertEqual(self.reads.call_count, 2)
         p._show_pw_clock({**self.SETTINGS, "clock.force-rate": 96000})
         self.assertEqual(p.pw_rate.currentText(), "96 kHz")
-        self.assertEqual(self.choose(p.pw_rate, 0),         # back to Auto
+        self.assertEqual(self.choose(p.pw_rate, 0),
                          [["pw-metadata", "-n", "settings", "0", "clock.force-rate", "0"]])
         self.assertEqual(self.notices, [])
 
@@ -229,6 +104,248 @@ class RayDATClockTest(WindowCase):
         self.assertEqual(keys, ["Clock mode", "Sample rate", "Prefer", "Internal rate",
                                 "PipeWire rate", "Buffer", HINT])
         self.assertIn("Internal rate", p.pw_rate.toolTip())
+
+
+class DesktopDeviceAudioTest(WindowCase):
+    """The Desktop Audio tab: Outputs and Inputs, a card per device, edited in place."""
+
+    def use(self, endpoints):
+        from openface_mixer import sinks
+        p = self.w.settings
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(p._refresh_desktop_audio_button)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        self.w.st["desktop_endpoints"] = sinks.checked_endpoints(endpoints, self.w.dev)
+        p._refresh_desktop_audio_button()
+        return p
+
+    def cards(self, side):
+        from PySide6.QtWidgets import QFrame
+        cards = self.w.settings.desktop_audio_lists[side]
+        return [cards.itemAt(i).widget() for i in range(cards.count())
+                if isinstance(cards.itemAt(i).widget(), QFrame)
+                and cards.itemAt(i).widget().objectName() == "deviceCard"]
+
+    def child(self, card, name, kind=None):
+        from PySide6.QtWidgets import QWidget
+        return [w for w in card.findChildren(kind or QWidget) if w.objectName() == name]
+
+    def test_outputs_and_inputs_sit_side_by_side_on_the_tab(self):
+        from openface_mixer.settings_panel import PLACE
+        self.assertEqual(PLACE["OUTPUTS"], ("desktop", 0))
+        self.assertEqual(PLACE["INPUTS"], ("desktop", 1))
+        p = self.use([])
+        self.assertEqual(self.cards("out"), [])
+        self.assertEqual(self.cards("in"), [])
+        self.assertTrue(p.desktop_audio_add["out"].isEnabled())
+        self.assertTrue(p.desktop_audio_add["in"].isEnabled())
+
+    def test_add_input_makes_an_input_only_microphone(self):
+        from openface_mixer import config, sinks
+        p = self.use([])
+        with mock.patch.object(self.w.engine, "reload_sinks") as reload:
+            p.desktop_audio_add["in"].click()
+        endpoint, = self.w.st["desktop_endpoints"]
+        self.assertEqual(endpoint["name"], "Mic")
+        self.assertEqual(endpoint["layout"], sinks.NO_OUTPUT)
+        self.assertEqual(endpoint["pairs"], [])
+        self.assertEqual(endpoint["inputs"], [{"ch": 0, "stereo": False}])
+        reload.assert_called()
+        self.assertEqual(len(self.cards("in")), 1)
+        self.assertEqual(self.cards("out"), [])
+        text = config.sinks_file(self.w.dev).read_text()
+        node = sinks.playback_node_name(endpoint, self.w.dev)
+        self.assertIn(f"duplex-device {node} none 0 Mic", text)
+        self.assertIn(f"source-device {node} ", text)
+        self.assertNotIn("sink-device ", text)
+        # pick interface input 16 for it, as a microphone on input 16
+        box, = self.child(self.cards("in")[0], "deviceChannel")
+        box.activated.emit(box.findData(15))
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["inputs"],
+                         [{"ch": 15, "stereo": False}])
+        self.assertEqual([s.capture_slot for s in self.w.control_capture_strips], [30])
+        # a second one takes the next free input and a new name
+        p.desktop_audio_add["in"].click()
+        self.assertEqual([e["name"] for e in self.w.st["desktop_endpoints"]], ["Mic", "Mic 2"])
+        self.assertEqual(self.w.st["desktop_endpoints"][1]["inputs"][0]["ch"], 0)
+
+    def test_input_switches_between_mono_and_stereo_and_takes_more_channels(self):
+        from openface_mixer import sinks
+        mic = sinks.new_endpoint("Mic", sinks.NO_OUTPUT, [], inputs=[{"ch": 3, "stereo": False}])
+        self.use([mic])
+        fmt, = self.child(self.cards("in")[0], "deviceFormat")
+        fmt.activated.emit(fmt.findData(True))
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["inputs"], [{"ch": 2, "stereo": True}])
+        add, = self.child(self.cards("in")[0], "addChannel")
+        add.click()
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["inputs"],
+                         [{"ch": 0, "stereo": True}, {"ch": 2, "stereo": True}])
+        fmt, = self.child(self.cards("in")[0], "deviceFormat")
+        fmt.activated.emit(fmt.findData(False))
+        self.assertTrue(all(not p["stereo"] for p in self.w.st["desktop_endpoints"][0]["inputs"]))
+
+    def test_removing_the_last_input_of_an_input_only_device_removes_it(self):
+        from openface_mixer import sinks
+        mic = sinks.new_endpoint("Mic", sinks.NO_OUTPUT, [], inputs=[{"ch": 0, "stereo": False}])
+        self.use([mic])
+        remove, = self.child(self.cards("in")[0], "removeDevice")
+        remove.click()
+        self.assertEqual(self.w.st["desktop_endpoints"], [])
+        self.assertEqual(self.cards("in"), [])
+
+    def test_a_duplex_device_shows_on_both_sides_and_each_remove_takes_one_side(self):
+        from openface_mixer import sinks
+        both = sinks.new_endpoint("Studio", "stereo", [0], inputs=[{"ch": 0, "stereo": False}])
+        self.use([both])
+        self.assertEqual(len(self.cards("out")), 1)
+        self.assertEqual(len(self.cards("in")), 1)
+        remove, = self.child(self.cards("out")[0], "removeDevice")
+        remove.click()
+        endpoint, = self.w.st["desktop_endpoints"]
+        self.assertEqual(endpoint["layout"], sinks.NO_OUTPUT)
+        self.assertEqual(endpoint["inputs"], [{"ch": 0, "stereo": False}])
+        self.assertEqual(self.cards("out"), [])
+        remove, = self.child(self.cards("in")[0], "removeDevice")
+        remove.click()
+        self.assertEqual(self.w.st["desktop_endpoints"], [])
+
+    def test_add_output_takes_the_next_free_pair_and_mono_takes_one_channel(self):
+        from openface_mixer import config, sinks
+        p = self.use([sinks.new_endpoint("Desktop", "stereo", [0])])
+        p.desktop_audio_add["out"].click()
+        second = self.w.st["desktop_endpoints"][1]
+        self.assertEqual((second["name"], second["layout"], second["pairs"]),
+                         ("Desktop 2", "stereo", [2]))
+        fmt, = self.child(self.cards("out")[1], "deviceFormat")
+        fmt.activated.emit(fmt.findData("mono"))
+        second = self.w.st["desktop_endpoints"][1]
+        self.assertEqual((second["layout"], second["pairs"]), ("mono", [2]))
+        box, = self.child(self.cards("out")[1], "deviceChannel")
+        self.assertNotIn(0, [box.itemData(i) for i in range(box.count())])   # Desktop's
+        self.assertNotIn(1, [box.itemData(i) for i in range(box.count())])
+        box.activated.emit(box.findData(3))
+        self.assertEqual(self.w.st["desktop_endpoints"][1]["pairs"], [3])
+        node = sinks.playback_node_name(second, self.w.dev)
+        self.assertIn(f"sink-device {node} mono 3 -1",
+                      config.sinks_file(self.w.dev).read_text())
+        self.assertEqual(self.w.control_playback_strips[1].channels, [3])
+        self.assertEqual(sinks.active_playback_pairs(self.w.st["desktop_endpoints"]), [0, 2])
+
+    def test_surround_layout_picks_free_pairs_and_names_its_speakers(self):
+        from PySide6.QtWidgets import QLabel
+        from openface_mixer import sinks
+        self.use([sinks.new_endpoint("Studio", "stereo", [0])])
+        fmt, = self.child(self.cards("out")[0], "deviceFormat")
+        fmt.activated.emit(fmt.findData("5.1"))
+        endpoint, = self.w.st["desktop_endpoints"]
+        self.assertEqual((endpoint["layout"], endpoint["pairs"]), ("5.1", [0, 2, 4]))
+        keys = [w.text() for w in self.child(self.cards("out")[0], "key", QLabel)]
+        self.assertEqual(keys, ["Front", "Center / LFE", "Side"])
+        boxes = self.child(self.cards("out")[0], "deviceChannel")
+        boxes[0].activated.emit(boxes[0].findData(4))      # swaps with Side
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["pairs"], [4, 2, 0])
+
+    def test_rename_and_switch_off_in_place(self):
+        from openface_mixer import config, sinks
+        self.use([sinks.new_endpoint("Studio", "stereo", [0])])
+        name, = self.child(self.cards("out")[0], "deviceName")
+        name.setText("  Music  ")
+        name.setModified(True)
+        name.editingFinished.emit()
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["name"], "Music")
+        name, = self.child(self.cards("out")[0], "deviceName")
+        name.setText("")
+        name.setModified(True)
+        name.editingFinished.emit()
+        self.assertEqual(self.w.st["desktop_endpoints"][0]["name"], "Music")
+        from PySide6.QtWidgets import QCheckBox
+        on, = self.cards("out")[0].findChildren(QCheckBox)
+        on.setChecked(False)
+        self.assertFalse(self.w.st["desktop_endpoints"][0]["enabled"])
+        self.assertTrue(self.cards("out")[0].property("off"))
+        self.assertNotIn("sink-device ", config.sinks_file(self.w.dev).read_text())
+
+    def test_a_device_on_one_strip_shares_its_name_with_it(self):
+        from openface_mixer import config, sinks
+        w, names = self.w, dict(self.w.st["names"])
+        self.addCleanup(lambda: (w.st.__setitem__("names", names), w.rebuild_all()))
+        movies = sinks.new_endpoint("Movies", "quad", [4, 6])
+        self.use([sinks.new_endpoint("Studio", "stereo", [2]), movies])
+        name, = self.child(self.cards("out")[0], "deviceName")
+        name.setText("Game")
+        name.setModified(True)
+        name.editingFinished.emit()
+        self.assertEqual(w.strips["play:2"].name, "Game")
+
+        def rename(key, text):
+            with mock.patch("openface_mixer.app.QInputDialog.getText",
+                            return_value=(text, True)):
+                w.rename_strip(w.strips[key])
+        rename("play:2", ' "Taiko" ')
+        self.assertEqual(w.st["desktop_endpoints"][0]["name"], "Taiko")
+        self.assertIn(" Taiko", config.sinks_file(w.dev).read_text())
+        rename("play:2", "")                    # the strip's standard name; the device keeps its
+        self.assertEqual(w.st["desktop_endpoints"][0]["name"], "Taiko")
+        rename("play:4", "Front")               # one of the quad device's two strips
+        self.assertEqual(w.st["desktop_endpoints"][1]["name"], "Movies")
+
+    def test_switching_on_a_device_on_taken_channels_says_so_inline(self):
+        from PySide6.QtWidgets import QCheckBox
+        from openface_mixer import sinks
+        p = self.use([sinks.new_endpoint("Active", "stereo", [0]),
+                      sinks.new_endpoint("Inactive", "mono", [1], enabled=False)])
+        with mock.patch("openface_mixer.settings_panel.QMessageBox") as box:
+            on, = self.cards("out")[1].findChildren(QCheckBox)
+            on.setChecked(True)
+        box.assert_not_called()
+        self.assertFalse(self.w.st["desktop_endpoints"][1]["enabled"])
+        self.assertFalse(p.desktop_audio_notes["out"].isHidden())
+        self.assertIn("Inactive", p.desktop_audio_notes["out"].text())
+
+    def test_capture_gains_and_routes_are_owned_by_their_device(self):
+        from openface_mixer import config, sinks
+        first = self.w.st["desktop_endpoints"][0]
+        first["inputs"] = [{"ch": 0, "stereo": False}]
+        second = sinks.new_endpoint(
+            "Studio B", "stereo", [2], inputs=[{"ch": 2, "stereo": False}])
+        self.w.st["desktop_endpoints"] = sinks.checked_endpoints(
+            [first, second], self.w.dev)
+        self.w.desktop_audio_changed()
+        self.assertEqual([strip.name for strip in self.w.control_capture_strips],
+                         [f"Openface Mixer Playback · {self.w.label('in', 0, False)}",
+                          f"Studio B · {self.w.label('in', 2, False)}"])
+        first_strip, second_strip = self.w.control_capture_strips
+        first_strip.fader.move_to(-6)
+        second_strip.fader.move_to(-12)
+        self.assertNotEqual(first_strip.capture_slot, second_strip.capture_slot)
+        text = config.sinks_file(self.w.dev).read_text()
+        devices = [line for line in text.splitlines() if line.startswith("source-device ")]
+        self.assertEqual(len(devices), 2)
+        self.assertIn(sinks.playback_node_name(first, self.w.dev), devices[0])
+        self.assertIn(sinks.playback_node_name(second, self.w.dev), devices[1])
+
+    def test_disabling_device_removes_capture_strip_and_restores_it(self):
+        from openface_mixer import config, sinks
+        from openface_mixer.settings_panel import desktop_audio_status
+        endpoint = sinks.new_endpoint(
+            "Studio", "stereo", [0], inputs=[{"ch": 0, "stereo": False}])
+        original = self.w.st["desktop_endpoints"]
+        self.addCleanup(self.w.desktop_audio_changed)
+        self.addCleanup(self.w.st.__setitem__, "desktop_endpoints", original)
+        self.w.st["desktop_endpoints"] = [endpoint]
+        self.w.desktop_audio_changed()
+        self.assertEqual(len(self.w.control_capture_strips), 1)
+        endpoint = dict(endpoint, enabled=False)
+        self.w.st["desktop_endpoints"] = [endpoint]
+        self.w.desktop_audio_changed()
+        self.assertEqual(len(self.w.control_capture_strips), 0)
+        self.assertNotIn("source-device ", config.sinks_file(self.w.dev).read_text())
+        self.assertIn("None selected", desktop_audio_status(self.w.dev, self.w.st, None)[0])
+        self.assertEqual(endpoint["inputs"], [{"ch": 0, "stereo": False}])
+        endpoint["enabled"] = True
+        self.w.desktop_audio_changed()
+        self.assertEqual(len(self.w.control_capture_strips), 1)
+        self.assertIn("source-device ", config.sinks_file(self.w.dev).read_text())
 
 
 if __name__ == "__main__":

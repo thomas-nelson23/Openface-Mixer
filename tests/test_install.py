@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from openface_mixer.devices import DIGIFACE_USB_PIDS, RME_USB_VENDOR, usb_devices
 
@@ -130,9 +131,8 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(source[0], str(REPO))
         # engines are stopped by the 15 characters the kernel keeps of their name
         self.assertIn(f"pkill -u {NOBODY} -x openface-mixer-", calls)
-        # a fresh install enables the Digiface engine only with a Digiface connected
-        self.assertEqual(f"systemctl --user enable {DIGIFACE}" in calls, digiface_connected())
-        self.assertEqual(f"systemctl --user restart {DIGIFACE}" in calls, digiface_connected())
+        self.assertFalse([c for c in calls if " enable " in c or " restart " in c])
+        self.assertIn(f"systemctl --user disable --now {DIGIFACE}", calls)
 
         rules = [r for r in ("70-rme-digiface.rules", "70-rme-fireface.rules")
                  if Path("/etc/udev/rules.d", r).exists()]
@@ -224,6 +224,23 @@ class InstallTest(unittest.TestCase):
         _, calls = self.run_script("install.sh")
         self.assertIn(f"systemctl --user disable --now {DIGIFACE}", calls)
         self.assertFalse([c for c in calls if "reenable" in c])
+
+    def test_update_restores_services_for_saved_desktop_selections(self):
+        from openface_mixer import config, sinks
+        from openface_mixer.devices import DEVICES
+        with mock.patch.object(config, "CONFIG_DIR", self.config / "openface-mixer"):
+            for key in ("digiface", "ff802"):
+                dev = DEVICES[key]
+                state, _ = config.load_state(dev)
+                state["desktop_endpoints"] = [sinks.new_endpoint("Test", "stereo", [sinks.default_pair(dev)])]
+                if key != "digiface":
+                    state["desktop_endpoints"][0]["inputs"] = [
+                        {"ch": 0, "stereo": False}]
+                config.save_state(state, dev)
+                config.save_sinks(state, dev)
+        _, calls = self.run_script("install.sh")
+        for unit in (DIGIFACE, FF802):
+            self.assertIn(f"systemctl --user enable --now {unit}", calls)
 
 
 if __name__ == "__main__":

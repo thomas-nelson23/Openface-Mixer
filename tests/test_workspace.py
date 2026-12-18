@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from openface_mixer import arc, config, model as m, presets
+from openface_mixer import arc, config, model as m, presets, sinks
 from openface_mixer.devices import DEVICES
 from openface_mixer.presets import (VERSION, WORKSPACE_FORMAT, export_workspace,
                                     import_workspace)
@@ -79,7 +79,9 @@ class WorkspaceFileTest(unittest.TestCase):
                 self.assertNotIn("sinks", saved)        # nor its desktop sinks and sources
                 loaded, slots, ui = import_workspace(self.path, dev)
                 expected = dict(st, solo=m.default_state()["solo"])
-                del expected["remote"], expected["sinks"]
+                for key in ("remote", "sinks", "desktop_playback", "desktop_endpoints",
+                            "desktop_capture", "desktop_capture_levels"):
+                    expected.pop(key, None)
                 self.assertEqual(loaded, expected)
                 self.assertEqual(slots, self.slots(st))
                 self.assertEqual(ui, UI)
@@ -121,10 +123,15 @@ class WorkspaceFileTest(unittest.TestCase):
         data = self.write()
         data["state"]["remote"] = {"enabled": True}
         data["state"]["sinks"] = []
+        data["state"]["desktop_capture_levels"] = {"0": -50}
         self.path.write_text(json.dumps(data))
         st = import_workspace(self.path, self.dev)[0]
         self.assertNotIn("remote", st)
         self.assertNotIn("sinks", st)
+        self.assertNotIn("desktop_playback", st)
+        self.assertNotIn("desktop_endpoints", st)
+        self.assertNotIn("desktop_capture", st)
+        self.assertNotIn("desktop_capture_levels", st)
 
     def test_a_missing_file_is_an_os_error(self):
         with self.assertRaises(OSError):
@@ -153,7 +160,9 @@ class WorkspaceFileTest(unittest.TestCase):
         state_file.write_text(saved(old))
         with mock.patch.object(config, "state_file", lambda dev: state_file):
             loaded = config.load_state(dev)[0]              # as the state file would be,
-        del loaded["sinks"]                                 # but for this computer's sinks
+        for key in ("sinks", "desktop_playback", "desktop_endpoints", "desktop_capture",
+                    "desktop_capture_levels"):
+            loaded.pop(key, None)
         self.assertEqual(st, loaded)
         bank = self.dir / "presets.json"
         bank.write_text(json.dumps({"version": 1, "slots": [{"name": "Old", "mix": mix}]}))
@@ -194,7 +203,9 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         w.st["sends"]["in"][0][0] = [-6.0, 0.0]
         w.presets.store(0, "Live", m.extract_mix(w.st))
         w.set_arc_keys(["dim"] + arc.DEFAULT_KEYS[1:])
-        self.remote_link.remote_settings(w.st)["port"] = 7100
+        self.app_module.remote_settings(w.st)["port"] = 7100
+        w.st["desktop_endpoints"] = [sinks.new_endpoint(
+            "Studio A", "quad", [0, 2], inputs=[{"ch": 0, "stereo": False}])]
         path = self.dir / "w.json"
         self.save_name.return_value = (str(path), "")
         w.settings.save_ws_btn.click()
@@ -207,7 +218,10 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         w.st["sends"]["in"][0][0] = [-20.0, 0.0]
         w.presets.clear(0)
         w.set_arc_keys(arc.DEFAULT_KEYS)
-        self.remote_link.remote_settings(w.st)["port"] = 7200
+        self.app_module.remote_settings(w.st)["port"] = 7200
+        w.st["desktop_endpoints"][0]["inputs"] = [{"ch": 2, "stereo": False}]
+        w.st["desktop_capture_levels"] = {"4": -12.0}
+        local_desktop = copy.deepcopy(w.st["desktop_endpoints"])
         before = m.extract_mix(w.st)
         self.open_name.return_value = (str(path), "")
         with mock.patch.object(self.app_module.QApplication, "quit") as quit_app:
@@ -223,6 +237,8 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         self.assertIsNone(problem)
         self.assertEqual(st["names"]["in:0"], "Vox")
         self.assertEqual(st["remote"]["port"], 7200)                 # this computer's, as it was
+        self.assertEqual(st["desktop_endpoints"], local_desktop)
+        self.assertEqual(st["desktop_capture_levels"], {"4": -12.0})
         self.assertEqual(m.extract_mix(st), m.extract_mix(kept))
         self.assertEqual(presets.PresetBank(config.device_dir(self.dev) / "presets.json")
                          .name(0), "Live")
@@ -230,6 +246,10 @@ class WorkspaceWindowTest(test_mix_window.MixWindowTest):
         # and the window opened again shows it
         again = self.window()
         self.assertEqual(again.st["names"]["in:0"], "Vox")
+        self.assertEqual(again.st["desktop_endpoints"], local_desktop)
+        self.assertEqual(again.st["desktop_endpoints"][0]["inputs"],
+                         [{"ch": 2, "stereo": False}])
+        self.assertEqual(again.st["desktop_capture_levels"], {"4": -12.0})
         self.assertEqual(again.arc_keys[0], "dim")
 
     def test_this_computers_hdspe_card_is_kept(self):

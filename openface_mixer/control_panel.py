@@ -4,16 +4,19 @@ link.
 ArcLink finds the ARC USB, reads its keys and encoder, and lights its LEDs; MainWindow decides
 what each key does. ControlRoomPanel is the settings-panel box with the same switches on screen.
 """
-from PySide6.QtCore import QObject, QSocketNotifier, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QObject, QSocketNotifier, Qt, QTimer, Signal,
+)
 from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QMenu, QPushButton,
+    QDoubleSpinBox, QGridLayout, QLabel, QMenu, QPushButton,
 )
 
 from . import arc
 from .arc_keys_dialog import ArcKeysDialog
 from .control_room import MAX_PHONES, NO_PAIR, control_room, has_speaker_b
 from .model import FADER_MAX_DB, FADER_MIN_DB, NEG_INF, parse_db
+from .settings_panel import ClickOnlyComboBox
 from .theme import Section, key_label, px
 
 SWITCHES = (("dim", "Dim"), ("mono", "Mono"), ("speaker_b", "Speaker B"),
@@ -96,8 +99,7 @@ class ArcLink(QObject):
 
 
 class Amount(QDoubleSpinBox):
-    """A level in dB. It takes a typed value when Enter is pressed, not digit by digit, and
-    the wheel only once it has been clicked: over it, the wheel scrolls the settings."""
+    """A level in dB. It takes a typed value when Enter is pressed, not digit by digit."""
 
     def __init__(self, low, high, step):
         super().__init__()
@@ -110,10 +112,7 @@ class Amount(QDoubleSpinBox):
         self.lineEdit().setTextMargins(px(5), 0, 0, 0)      # in line with the lists' text
 
     def wheelEvent(self, e):
-        if self.hasFocus():
-            super().wheelEvent(e)
-        else:
-            e.ignore()
+        e.ignore()
 
     # A comma and a point both mean the decimal mark, as in a fader's level box, whatever the
     # system's language: Qt alone reads "-7,5" as -75 in English and "2.5" as 25 in German.
@@ -129,7 +128,7 @@ class Amount(QDoubleSpinBox):
         return self.value() if db in (None, NEG_INF) else db
 
 
-class Several(QComboBox):
+class Several(ClickOnlyComboBox):
     """A list to tick several output pairs in. It looks like the lists that take one: closed,
     it shows what is chosen; open, it is a menu, filled by fill(menu) each time."""
 
@@ -185,7 +184,7 @@ class ControlRoomPanel(Section):
             b.clicked.connect(lambda on, k=key: self._switch(k, on))
             g.addWidget(b, i // 3, i % 3)
             self.buttons[key] = b
-        recall = QPushButton("Recall")
+        recall = self.recall_btn = QPushButton("Recall")
         recall.setToolTip("Set Main Out to the Recall level")
         recall.clicked.connect(self.recall)
         g.addWidget(recall, 1, 2)
@@ -193,7 +192,7 @@ class ControlRoomPanel(Section):
         for r, (key, text, kind) in enumerate(self.ROWS, start=2):
             g.addWidget(key_label(text), r, 0)
             if kind == "one":
-                w = self.combos[key] = QComboBox()
+                w = self.combos[key] = ClickOnlyComboBox()
                 w.activated.connect(lambda _i, k=key: self._assign(k))
             elif kind == "several":
                 w = self.choices[key] = Several(lambda menu, k=key: self.fill_menu(k, menu))
@@ -203,24 +202,34 @@ class ControlRoomPanel(Section):
                 w.valueChanged.connect(lambda v, k=key: self._set(k, round(v, 1)))
             w.setToolTip(self.TIPS.get(key, ""))
             g.addWidget(w, r, 1, 1, 2)
+        # the ARC USB beside the assignments: its status, and its keys in two columns
+        g.setColumnMinimumWidth(3, px(28))
         self.arc_label = QLabel(self.STATUS["absent"])
         self.arc_label.setObjectName("hint")
         self.arc_label.setWordWrap(True)
-        g.addWidget(self.arc_label, r + 1, 0, 1, 2)
+        g.addWidget(self.arc_label, 0, 4, 1, 3)
         # what each ARC key does: any key, any action, in a window of its own
         self.arc_btn = QPushButton("Keys…")
         self.arc_btn.setToolTip("Choose what each ARC USB key does")
         self.arc_btn.clicked.connect(self.show_arc_keys)
-        g.addWidget(self.arc_btn, r + 1, 2)
+        g.addWidget(self.arc_btn, 0, 7)
         self.arc_dialog = None          # made when first opened
         self.arc_faders = lambda: []    # the window's: [(row title, [(fader key, name)])]
         self.arc_wheel = lambda: "Main Out"     # the window's: the fader the wheel turns
+        for col in (1, 2, 5, 7):
+            g.setColumnStretch(col, 1)
 
     def set_channels(self, pairs, inputs, input_pairs):
         """pairs / inputs / input_pairs: lists of (label, index) for the combos."""
         self._updating = True
+        cr = control_room(self.st)
+        assigned = [cr["main"], cr["main_b"], *cr["phones"], *cr["talkback_dests"]]
+        known = {idx for _label, idx in pairs}
+        missing = list(dict.fromkeys(p for p in assigned if p != NO_PAIR and p not in known))
+        pairs = pairs + [(f"Output {2 * p + 1}/{2 * p + 2} (unavailable)", p) for p in missing]
         self.pairs = pairs
-        for key, items in (("main", pairs), ("main_b", [("Off", NO_PAIR)] + pairs),
+        for key, items in (("main", [("None", NO_PAIR)] + pairs),
+                           ("main_b", [("None", NO_PAIR)] + pairs),
                            ("talkback_src", inputs), ("ext_src", input_pairs)):
             c = self.combos[key]
             c.clear()
@@ -234,6 +243,9 @@ class ControlRoomPanel(Section):
         self._updating = True
         for key, b in self.buttons.items():
             b.setChecked(bool(cr[key]))
+        for key in ("dim", "mono", "ext_in"):
+            self.buttons[key].setEnabled(cr["main"] != NO_PAIR)
+        self.recall_btn.setEnabled(cr["main"] != NO_PAIR)
         self.buttons["speaker_b"].setEnabled(has_speaker_b(self.st))
         for key, c in self.combos.items():
             i = c.findData(cr[key])
@@ -254,6 +266,12 @@ class ControlRoomPanel(Section):
         can't be unticked under "Talkback to", and no more than MAX_PHONES can be Phones."""
         cr = control_room(self.st)
         menu.clear()
+        if key == "phones":
+            a = menu.addAction("None")
+            a.setCheckable(True)
+            a.setChecked(not cr["phones"])
+            a.triggered.connect(lambda: self._set("phones", []))
+            menu.addSeparator()
         full = key == "phones" and len(cr[key]) >= MAX_PHONES
         for label, idx in self.pairs:
             a = menu.addAction(label)

@@ -122,8 +122,13 @@ static void fake_unload(struct data *d, struct pw_node *n)
 	n->module = NULL;
 }
 
+static void fake_routing(struct data *d)
+{
+}
+
 static const struct pw_ops fake_pw_ops = {
 	.up = fake_up, .down = fake_down, .load = fake_load, .unload = fake_unload,
+	.routing_sync = fake_routing, .routing_drop = fake_routing,
 };
 
 static char fake_key[32];
@@ -168,6 +173,12 @@ static void ticks(struct data *d, int n)
 		hw_tick(d, 1);
 }
 
+static void settle_graph(struct data *d)
+{
+	for (int i = 0; i < PW_SETTLE_TICKS; i++)
+		pw_tick(d);
+}
+
 /* ---------- shared memory and the one-engine lock ---------- */
 
 static void shm_name(const struct data *d, char *name, size_t len)
@@ -195,7 +206,10 @@ static struct ofm_shm *check_shm(void)
 	check("over_out", offsetof(struct ofm_shm, over_out), 90524);
 	check("pw_reload", offsetof(struct ofm_shm, pw_reload), 90900);
 	check("pw_linked", offsetof(struct ofm_shm, pw_linked), 90912);
-	check("segment size", sizeof(struct ofm_shm), 90916);
+	check("capture_gain", offsetof(struct ofm_shm, capture_gain), 90916);
+	check("desktop_play_link", offsetof(struct ofm_shm, desktop_play_link), 91668);
+	check("desktop_capture_link", offsetof(struct ofm_shm, desktop_capture_link), 91676);
+	check("segment size", sizeof(struct ofm_shm), 91700);
 
 	first.be = second.be = &fake_backend;
 	check("first engine", shm_setup(&first), 0);
@@ -312,9 +326,26 @@ static void check_tick(struct ofm_shm *s)
 	check("only one full send", fake.syncs - syncs <= HW_RETRY_TICKS, 1);
 	check("active after the reconnect", s->hw_state, DFU_STATE_ACTIVE);
 
+	/* one status read that fails is asked again on the next tick: the device stays open and
+	 * the mix is not sent again (that would interrupt everything the interface plays) */
+	int closes = fake.closes, fulls = fake.full_syncs, statuses = fake.statuses;
+	fake.status_err = -EIO;
+	for (int i = 0; i < HW_STATUS_TICKS && fake.statuses == statuses; i++)
+		ticks(&d, 1);
+	check("status read failed once", fake.statuses, statuses + 1);
+	check("still open after one failed status read", fake.closes, closes);
+	check("still active", s->hw_state, DFU_STATE_ACTIVE);
+	fake.status_err = 0;
+	ticks(&d, 1);
+	check("status read again on the next tick", fake.statuses, statuses + 2);
+	ticks(&d, HW_STATUS_TICKS);
+	check("no close after it answered", fake.closes, closes);
+	check("no full resend after it answered", fake.full_syncs, fulls);
+
 	/* a device that stops answering reads as that, not as an error */
 	fake.status_err = -ENODATA;
-	ticks(&d, HW_STATUS_TICKS);
+	ticks(&d, HW_STATUS_TICKS + HW_STATUS_TRIES);
+	check("lost after failing in a row", fake.closes, closes + 1);
 	check("no reply", s->hw_state, DFU_STATE_NO_REPLY);
 	fake.status_err = 0;
 }
@@ -482,6 +513,24 @@ static void check_object_cap(struct ofm_shm *s)
 	check("once", line && strstr(line + 1, "more than 2048") == NULL, 1);
 }
 
+static void check_graph_batching(struct ofm_shm *s)
+{
+	static struct data d;
+	struct spa_dict_item item = SPA_DICT_ITEM_INIT(PW_KEY_NODE_NAME, "unrelated node");
+	struct spa_dict props = SPA_DICT_INIT(&item, 1);
+
+	engine_init(&d, s);
+	d.no_sink = true;
+	d.pw_reload = s->pw_reload;
+	d.speed = speed_index(s->rate);
+	for (uint32_t i = 0; i < PW_SETTLE_LIMIT; i++) {
+		registry_global(&d, i + 1, 0, PW_TYPE_INTERFACE_Node, 0, &props);
+		pw_tick(&d);
+		check("continuous graph changes have a bounded wait", d.graph_dirty,
+		      i + 1 < PW_SETTLE_LIMIT);
+	}
+}
+
 /* ---------- PipeWire: without it, when it comes, and when it goes ---------- */
 
 /* stderr into a file while f runs, then its text. A failed check() says so all the same. */
@@ -535,19 +584,18 @@ static void run_pipewire(void *arg)
 	check("once a second", fake_pw.ups, 4);
 	check("nothing made without it", fake_pw.loads, 0);
 
-	/* PipeWire starts: connected at the next try, and the sink made. The device is not sent
-	 * the mix again */
+	/* PipeWire starts: connected at the next try. No virtual sink is made until selected. */
 	fake_pw.present = true;
 	ticks(d, HW_RETRY_TICKS);
 	check("connected", s->pw_connected, 1);
 	check("tries", fake_pw.ups, 5);
-	check("the sink made", fake_pw.loads, 1);
-	check("made", s->pw_nodes, 1);
+	check("no sink without selection", fake_pw.loads, 0);
+	check("none made", s->pw_nodes, 0);
 	ticks(d, 3 * HW_RETRY_TICKS);
 	check("no more tries", fake_pw.ups, 5);
 
 	/* PipeWire crashes and comes back: the engine lets go at the next tick, connects again a
-	 * second later, and makes the sink again; the device keeps its mix */
+	 * second later; the device keeps its mix */
 	int syncs = fake.syncs;
 	core_error(d, 31, 0, -EPIPE, "some other object's error");
 	core_error(d, PW_ID_CORE, 0, -ENOENT, "an error that is not the end of the connection");
@@ -557,7 +605,7 @@ static void run_pipewire(void *arg)
 	core_error(d, PW_ID_CORE, 0, -EPIPE, "and another one");
 	ticks(d, 1);
 	check("let go", fake_pw.downs, 1);
-	check("its sink with it", fake_pw.unloads, 1);
+	check("no unselected sink to unload", fake_pw.unloads, 0);
 	check("not connected", s->pw_connected, 0);
 	check("nothing made", s->pw_nodes, 0);
 	check("nothing linked", s->sink_linked, 0);
@@ -566,7 +614,7 @@ static void run_pipewire(void *arg)
 	ticks(d, 1);
 	check("again a second later", fake_pw.ups, 6);
 	check("connected again", s->pw_connected, 1);
-	check("the sink made again", fake_pw.loads, 2);
+	check("no sink on reconnect", fake_pw.loads, 0);
 	ticks(d, 1);
 	check("the mix was never sent again", fake.full_syncs, 1);
 	check("but kept in line all along", fake.syncs - syncs, HW_RETRY_TICKS + 3);
@@ -587,7 +635,8 @@ static void check_pipewire(struct ofm_shm *s)
 
 	engine_init(&d, s);
 	d.pw_said = false;
-	nodes_load(&d);               /* no sinks.conf: the playback sink */
+	nodes_load(&d);               /* no sinks.conf: no desktop device is selected */
+	check("no default desktop sinks", d.n_nodes, 0);
 	quietly(run_pipewire, &d, text, sizeof(text));
 	check("not running, said once per outage", count_of(text, "PipeWire is not running"), 2);
 	check("lost, said once", count_of(text, "lost the connection to PipeWire"), 2);
@@ -607,20 +656,98 @@ static int parse(const char *text, struct pw_node_cfg *cfg, int max)
 static void check_nodes_parse(void)
 {
 	struct pw_node_cfg cfg[4];
+	static struct pw_node_cfg many[MAX_NODES];
+	char text[8192];
+	size_t used = 0;
 
 	check("a sink and a mono source",
 	      parse("# a comment\n\nsink openface_mixer_play_3_4 2 3 2 3 -1 -1 Openface Music\n"
-		    "source openface_mixer_in_1 0 -1 0 -1 0 -1 Openface Mic \r\n", cfg, 4), 2);
-	check("sink", cfg[0].source, 0);
-	check("its name", strcmp(cfg[0].name, "openface_mixer_play_3_4"), 0);
-	check("what the desktop shows", strcmp(cfg[0].desc, "Openface Music"), 0);
-	check("left at 2x", cfg[0].chan[1][0], 2);
-	check("not at 4x", cfg[0].chan[2][0], -1);
-	check("source", cfg[1].source, 1);
-	check("mono", cfg[1].chan[0][1], -1);
-	check("trailing space and CR left out", strcmp(cfg[1].desc, "Openface Mic"), 0);
+		    "source openface_mixer_in_1 0 -1 0 -1 0 -1 Openface Mic \r\n"
+		    "sink-unlinked openface_mixer_playback 0 1 0 1 0 1 ofm:Main\n"
+		    "sink-unlinked openface_mixer_play_5_6 4 5 4 5 -1 -1 ofm:Phones\n",
+		    cfg, 4), 3);
+	check("one aggregate desktop sink", cfg[0].aggregate, 1);
+	check("two output pairs become four ports", cfg[0].n_channels, 4);
+	check("first named port", strcmp(cfg[0].channel_names[0], "Main/audio_in 1"), 0);
+	check("last named port", strcmp(cfg[0].channel_names[3], "Phones/audio_in 2"), 0);
+	check("aggregate sink name", strcmp(cfg[0].name, "ofm"), 0);
+	check("linked sink", cfg[1].source, 0);
+	check("linked sinks by default", cfg[1].link, 1);
+	check("its name", strcmp(cfg[1].name, "openface_mixer_play_3_4"), 0);
+	check("left at 2x", cfg[1].chan[1][0], 2);
+	check("not at 4x", cfg[1].chan[2][0], -1);
+	check("source", cfg[2].source, 1);
+	check("sources are linked", cfg[2].link, 1);
+	check("mono", cfg[2].chan[0][1], -1);
+	check("trailing space and CR left out", strcmp(cfg[2].desc, "Openface Mic"), 0);
+	check("channelized custom output pair",
+	      parse("sink-unlinked output 26 27 26 27 -1 -1 ofm:B 5/6\n", cfg, 4), 1);
+	check("first channelized monitor port",
+	      strcmp(cfg[0].channel_names[0], "B 5/audio_in 1"), 0);
+	check("second channelized monitor port",
+	      strcmp(cfg[0].channel_names[1], "B 6/audio_in 2"), 0);
 	check("utf-8 names", parse("sink a 0 1 0 1 0 1 Openface Müsik\n", cfg, 4), 1);
+	check("two separately named 5.1 and Cube devices",
+	      parse("sink-device ofm_sink_studio 5.1 "
+		    "0 1 0 1 0 1 2 3 2 3 2 3 4 5 4 5 4 5 Studio A\n"
+		    "sink-device ofm_sink_cube cube "
+		    "6 7 6 7 6 7 8 9 8 9 8 9 10 11 10 11 10 11 "
+		    "12 13 12 13 12 13 14 15 14 15 14 15 Studio B\n",
+		    cfg, 4), 2);
+	check("5.1 endpoint has its own sink", cfg[0].aggregate, 1);
+	check("5.1 endpoint layout", cfg[0].layout, DESKTOP_51);
+	check("5.1 endpoint channels", cfg[0].n_channels, 6);
+	check("5.1 endpoint name", strcmp(cfg[0].name, "ofm_sink_studio"), 0);
+	check("5.1 endpoint description", strcmp(cfg[0].desc, "Studio A"), 0);
+	check("5.1 pair mapping", cfg[0].desktop_chan[0][5], 5);
+	check("second endpoint remains separate", strcmp(cfg[1].name, "ofm_sink_cube"), 0);
+	check("cube endpoint layout", cfg[1].layout, DESKTOP_CUBE);
+	struct pw_node named = { .cfg = cfg[0] };
+	char args[16384];
+	struct data desktop = { 0 };
+	desktop.be = &ofm_backend_ufxfw;
+	node_args(&desktop, &named, args, sizeof(args));
+	check("5.1 speaker positions are explicit",
+	      strstr(args, "audio.position = [ FL FR FC LFE SL SR ]") != NULL, 1);
+	check("desktop endpoint identifies its mixer",
+	      strstr(args, "node.description = \"ufxfw: Studio A\"") != NULL, 1);
+	check("named PipeWire node", strstr(args, "node.name = \"ofm_sink_studio\"") != NULL, 1);
+	check("duplex device and assigned capture parse together",
+	      parse("duplex-device studio stereo 1 0 1 0 1 0 1 Studio A\n"
+		    "source-device studio mic 0 -1 0 -1 0 -1 ofm:Studio A Input AES 1\n",
+		    cfg, 4), 2);
+	check("duplex output is enabled", cfg[0].playback_enabled, 1);
+	check("capture belongs to named device", strcmp(cfg[1].device_name, "studio"), 0);
+	check("capture retains its source identity", strcmp(cfg[1].name, "mic"), 0);
+	check("a mono output device",
+	      parse("sink-device ofm_sink_talk mono 5 -1 5 -1 -1 -1 Talk\n", cfg, 4), 1);
+	check("mono layout", cfg[0].layout, DESKTOP_MONO);
+	check("mono output has one channel", cfg[0].n_channels, 1);
+	check("mono output channel", cfg[0].desktop_chan[0][0], 5);
+	check("mono output is off at 4x", cfg[0].desktop_chan[2][0], -1);
+	struct pw_node mono_node = { .cfg = cfg[0] };
+	node_args(&desktop, &mono_node, args, sizeof(args));
+	check("mono output position", strstr(args, "audio.position = [ MONO ]") != NULL, 1);
+	check("a mono output takes no right channel",
+	      parse("sink-device ofm_sink_talk mono 5 6 5 6 5 6 Talk\n", cfg, 4), -1);
+	check("an input-only device and its microphone",
+	      parse("duplex-device ofm_sink_mic none 0 Mic\n"
+		    "source-device ofm_sink_mic mic 15 -1 15 -1 -1 -1 ofm:Mic Input AN 16\n",
+		    cfg, 4), 2);
+	check("input-only device plays nothing", cfg[0].playback_enabled, 0);
+	check("input-only device has no output channels", cfg[0].n_channels, 0);
+	check("its microphone belongs to it", strcmp(cfg[1].device_name, "ofm_sink_mic"), 0);
+	check("a device without output cannot play",
+	      parse("duplex-device ofm_sink_mic none 1 Mic\n", cfg, 4), -1);
 	check("empty: none at all", parse("# nothing\n", cfg, 4), 0);
+	for (int i = 0; i < 32; i++)
+		used += snprintf(text + used, sizeof(text) - used,
+				 "sink-unlinked out%d 0 1 0 1 0 1 ofm:Out%d\n", i, i);
+	for (int i = 0; i < 32; i++)
+		used += snprintf(text + used, sizeof(text) - used,
+				 "source in%d %d -1 %d -1 %d -1 ofm:In%d\n", i, i, i, i, i);
+	check("32 playback pairs and 32 sources fit", nodes_parse(text, many, MAX_NODES), 33);
+	check("last capture is retained", many[32].source, 1);
 
 	static const char *const bad[] = {
 		"sink a 0 1 0 1 0 1\n",                          /* no description */
@@ -628,7 +755,7 @@ static void check_nodes_parse(void)
 		"sinks a 0 1 0 1 0 1 x\n",
 		"sink a 0 -1 0 1 0 1 x\n",                       /* a mono sink */
 		"source a -1 1 0 1 0 1 x\n",                     /* a right without a left */
-		"sink a 0 64 0 1 0 1 x\n",
+		"sink a 0 94 0 1 0 1 x\n",
 		"sink a -2 1 0 1 0 1 x\n",
 		"sink a\"b 0 1 0 1 0 1 x\n",                     /* would end the quoted name */
 		"sink a 0 1 0 1 0 1 x\" y\n",
@@ -647,6 +774,134 @@ static void check_nodes_parse(void)
 		snprintf(what, sizeof(what), "bad file %zu", i);
 		check(what, parse(bad[i], cfg, 4), -1);
 	}
+}
+
+static void check_routing_plan(void)
+{
+	static struct data d;
+	static struct pw_node_cfg cfg[4];
+	static struct pw_node nodes[4];
+	static struct routing_plan plan;
+	snprintf(fake_key, sizeof(fake_key), "test");
+	d.be = &fake_backend;
+	int count = parse(
+		"sink-unlinked out1 0 1 4 5 -1 -1 ofm:Main\n"
+		"sink-unlinked out2 2 3 6 7 -1 -1 ofm:Main\n"
+		"source mono 4 -1 8 -1 -1 -1 ofm:test device Input AN 9\n"
+		"source stereo 4 5 8 9 -1 -1 ofm:test device Input AN 9/10\n", cfg, 4);
+	check("routing test config", count, 3);
+	d.n_nodes = count;
+	for (int i = 0; i < count; i++) {
+		nodes[i].cfg = cfg[i];
+		d.nodes[i] = &nodes[i];
+	}
+	check("routing plan", routing_plan_make(&d, &plan), 0);
+	check("four playback and three capture channels", plan.count, 7);
+	check("first playback port name",
+	      strcmp(plan.channels[0].input, "test:ofm:playback/Main 1:FL"), 0);
+	check("second pair playback port name",
+	      strcmp(plan.channels[2].input, "test:ofm:playback/Main 3:RL"), 0);
+	check("first hardware playback port name",
+	      strcmp(plan.channels[0].output, "test:ofm:hardware_playback/Main 1:FL"), 0);
+	check("playback starts on physical channel 0", plan.channels[0].pcm[0], 0);
+	check("playback follows double speed", plan.channels[0].pcm[1], 4);
+	check("unavailable at quad speed", plan.channels[0].pcm[2], -1);
+	check("mono source", plan.channels[4].capture, 1);
+	check("short mono capture port name",
+	      strcmp(plan.channels[4].output, "test:ofm:capture/AN 9:MONO"), 0);
+	check("short stereo capture port name",
+	      strcmp(plan.channels[5].output, "test:ofm:capture/AN 9/10:FL"), 0);
+	check("short hardware capture port name",
+	      strcmp(plan.channels[4].input, "test:ofm:hardware_capture/AN 9:MONO"), 0);
+	check("mono source channel", plan.channels[4].pcm[0], 4);
+	check("stereo source right channel", plan.channels[6].pcm[0], 5);
+	check("duplicate playback labels get unique ports",
+	      strcmp(plan.channels[0].input, plan.channels[2].input) != 0, 1);
+	check("mono and stereo capture ports remain unique",
+	      strcmp(plan.channels[4].output, plan.channels[5].output) != 0, 1);
+	count = parse("sink-unlinked surround 26 27 26 27 -1 -1 ofm:B 5/6\n", cfg, 4);
+	check("PCM pair split test config", count, 1);
+	nodes[0].cfg = cfg[0];
+	d.nodes[0] = &nodes[0];
+	d.n_nodes = count;
+	check("surround routing plan", routing_plan_make(&d, &plan), 0);
+	check("surround left PCM channel is split",
+	      strcmp(plan.channels[0].input, "test:ofm:playback/B 5 27:FL"), 0);
+	check("surround right PCM channel is split",
+	      strcmp(plan.channels[1].input, "test:ofm:playback/B 6 28:FR"), 0);
+	check("surround hardware PCM channel is split",
+	      strcmp(plan.channels[1].output,
+		     "test:ofm:hardware_playback/B 6 28:FR"), 0);
+	d.n_nodes = 0;
+	check("empty routing plan", routing_plan_make(&d, &plan), 0);
+	check("empty selection has no ports", plan.count, 0);
+
+	count = parse("duplex-device studio stereo 1 0 1 0 1 0 1 Studio A\n"
+		      "source-device studio mic 4 -1 4 -1 4 -1 ofm:Studio A Input AN 9\n"
+		      "duplex-device booth stereo 1 2 3 2 3 2 3 Booth\n"
+		      "source-device booth line 6 -1 6 -1 6 -1 ofm:Booth Input AN 11\n",
+		      cfg, 4);
+	check("two duplex devices parse", count, 4);
+	{
+		struct pw_node_cfg mic_cfg[2];
+		static struct pw_node mic_nodes[2];
+		struct data mic = d;
+		check("input-only device parses",
+		      parse("duplex-device mic none 0 Mic\n"
+			    "source-device mic m 15 -1 15 -1 -1 -1 ofm:Mic Input AN 16\n",
+			    mic_cfg, 2), 2);
+		mic.n_nodes = 2;
+		for (int i = 0; i < 2; i++) {
+			mic_nodes[i].cfg = mic_cfg[i];
+			mic.nodes[i] = &mic_nodes[i];
+		}
+		check("input-only plan", routing_plan_make_for_device(&mic, &mic_nodes[0].cfg,
+								    &plan), 0);
+		check("input-only device routes only its microphone", plan.count, 1);
+		check("the microphone records", plan.channels[0].capture, 1);
+		check("the microphone is mono", strcmp(
+			plan.channels[0].output, "test:ofm:capture/Mic Input AN 16:MONO"), 0);
+		check("mono output plan",
+		      parse("sink-device talk mono 5 -1 5 -1 -1 -1 Talk\n", mic_cfg, 2), 1);
+		mic.n_nodes = 1;
+		mic_nodes[0].cfg = mic_cfg[0];
+		check("mono output routes", routing_plan_make_for_device(&mic, &mic_nodes[0].cfg,
+								       &plan), 0);
+		check("mono output has one port", plan.count, 1);
+		check("mono output port", strcmp(plan.channels[0].output,
+						 "test:ofm:hardware_playback/Talk Pair 1 6:MONO"), 0);
+	}
+	d.n_nodes = count;
+	for (int i = 0; i < count; i++) {
+		nodes[i].cfg = cfg[i];
+		d.nodes[i] = &nodes[i];
+	}
+	check("first device plan", routing_plan_make_for_device(&d, &nodes[0].cfg, &plan), 0);
+	check("one output pair and one input port on first device", plan.count, 3);
+	check("first device capture is named", strcmp(
+		plan.channels[2].output, "test:ofm:capture/Studio A Input AN 9:MONO"), 0);
+	check("second device remains separate",
+	      routing_plan_make_for_device(&d, &nodes[2].cfg, &plan), 0);
+	check("second device has its own output and input ports", plan.count, 3);
+
+	static struct routing route;
+	char args[16384];
+	snprintf(route.source_name, sizeof(route.source_name), "booth.capture");
+	route.plan = plan;
+	check("desktop source arguments", routing_source_args(&d, &nodes[2].cfg, &route,
+							     args, sizeof(args)), 1);
+	check("mono source position", strstr(args, "audio.position = [ MONO ]") != NULL, 1);
+	check("source has distinct node name",
+	      strstr(args, "node.name = \"booth.capture\" media.class = Audio/Source") != NULL, 1);
+	memset(&route.plan, 0, sizeof(route.plan));
+	route.plan.count = 32;
+	for (unsigned int i = 0; i < route.plan.count; i++)
+		route.plan.channels[i].capture = true;
+	check("32 capture channels supported",
+	      routing_source_args(&d, &nodes[2].cfg, &route, args, sizeof(args)), 1);
+	route.plan.channels[route.plan.count++].capture = true;
+	check("33 capture channels rejected",
+	      routing_source_args(&d, &nodes[2].cfg, &route, args, sizeof(args)), -1);
 }
 
 static void write_conf(const char *text)
@@ -683,38 +938,86 @@ static void remove_conf(void)
 	rmdir(path);
 }
 
+static void check_capture_levels(struct ofm_shm *s)
+{
+	static struct data d;
+	char path[512];
+	engine_init(&d, s);
+	write_conf("# capture level test\n");
+	config_path(&d, "capture-levels.conf", path, sizeof(path));
+	FILE *f = fopen(path, "w");
+	if (!f) {
+		perror(path);
+		failed = 1;
+		remove_conf();
+		return;
+	}
+	fputs("mono 0 0.25\nstereo 1 0.5\n"
+	      "openface_mixer_test_in_1 2 0.75\n", f);
+	fclose(f);
+	capture_levels_load(&d, true);
+	check("mono level slot", capture_level_slot(&d, "mono"), 0);
+	check("stereo level slot", capture_level_slot(&d, "stereo"), 1);
+	check("legacy input node name retains its gain slot",
+	      capture_level_slot(&d, "ofm_test_in_1"), 2);
+	check("mono gain restored", capture_gain_load(s, 0) == 0.25f, 1);
+	check("stereo gain restored", capture_gain_load(s, 1) == 0.5f, 1);
+	check("unconfigured gain defaults to unity", capture_gain_load(s, -1) == 1.0f, 1);
+	f = fopen(path, "w");
+	if (!f) {
+		perror(path);
+		failed = 1;
+	} else {
+		fputs("mono 0 nan\n", f);
+		fclose(f);
+		capture_levels_load(&d, false);
+		check("damaged gain file silences capture", capture_level_slot(&d, "mono"), -2);
+		check("damaged gain is silent", capture_gain_load(s, -2) == 0.0f, 1);
+	}
+	unlink(path);
+	remove_conf();
+}
+
 static void run_nodes(void *arg)
 {
 	struct data *d = arg;
 	struct ofm_shm *s = d->shm;
 	char conf[1024], sink[160];
 
-	snprintf(sink, sizeof(sink), "sink openface_mixer_playback_%s 0 1 0 1 0 1 Openface Mixer "
+	snprintf(sink, sizeof(sink), "sink-unlinked openface_mixer_playback_%s 0 1 0 1 0 1 Openface Mixer "
 		 "Playback (test device)\n", fake_key);
 
 	fake.present = fake_pw.present = true;
 	nodes_load(d);
 	pw_connect(d);
 	ticks(d, 1);
-	check("the default: one sink", d->n_nodes, 1);
-	check("named as always", strncmp(sink + 5, d->nodes[0]->cfg.name, strlen(d->nodes[0]->cfg.name)), 0);
-	check("described as always",
-	      strcmp(d->nodes[0]->cfg.desc, "Openface Mixer Playback (test device)"), 0);
-	check("on PCM 1/2", d->nodes[0]->cfg.chan[2][1], 1);
-	check("made", fake_pw.loads, 1);
+	check("no default desktop device", d->n_nodes, 0);
+	check("nothing made", fake_pw.loads, 0);
 
-	/* the GUI writes a list and says so: the playback sink stays as it is, the rest is made */
+	/* The GUI writes selected virtual sinks. */
 	snprintf(conf, sizeof(conf), "%ssink openface_mixer_test_play_3_4 2 3 2 3 -1 -1 Openface "
 		 "Music\nsource openface_mixer_test_in_1 0 -1 0 -1 0 -1 Openface Mic\n", sink);
 	write_conf(conf);
 	ticks(d, 1);
-	check("read only when the GUI says", d->n_nodes, 1);
+	check("read only when the GUI says", d->n_nodes, 0);
 	s->pw_reload++;
 	ticks(d, 1);
+	settle_graph(d);
 	check("three", d->n_nodes, 3);
 	check("two more made", fake_pw.loads, 3);
 	check("the first one kept", fake_pw.unloads, 0);
 	check("all three made", s->pw_nodes, 3);
+
+	struct pw_node *capture = d->nodes[2];
+	snprintf(conf, sizeof(conf), "%ssink openface_mixer_test_play_3_4 2 3 2 3 -1 -1 Openface "
+		 "Music\nsource openface_mixer_test_in_1 2 -1 4 -1 -1 -1 Openface Mic\n", sink);
+	write_conf(conf);
+	s->pw_reload++;
+	ticks(d, 1);
+	check("remap keeps capture node", d->nodes[2] == capture, 1);
+	check("remap updates PCM channel", d->nodes[2]->cfg.chan[0][0], 2);
+	check("remap does not unload capture", fake_pw.unloads, 0);
+	check("remap does not load a new capture", fake_pw.loads, 3);
 
 	/* renamed: made again under its new name; the others are left alone */
 	snprintf(conf, sizeof(conf), "%ssink openface_mixer_test_play_3_4 2 3 2 3 -1 -1 Openface "
@@ -729,11 +1032,13 @@ static void run_nodes(void *arg)
 	/* at quad speed the interface has no 3/4 to feed: that sink goes, and comes back */
 	s->rate = 192000;
 	pw_tick(d);
+	settle_graph(d);
 	check("gone at 192 kHz", d->nodes[1]->module == NULL, 1);
 	check("the others stay", d->nodes[0]->module != NULL && d->nodes[2]->module != NULL, 1);
 	check("two made", s->pw_nodes, 2);
 	s->rate = 48000;
 	pw_tick(d);
+	settle_graph(d);
 	check("back at 48 kHz", d->nodes[1]->module != NULL, 1);
 	s->rate = 0;                        /* device gone: the last speed stays */
 	pw_tick(d);
@@ -743,13 +1048,14 @@ static void run_nodes(void *arg)
 	write_conf("sink openface_mixer_test_play_3_4 2 3 2 3 -1 -1 Openface \"Music\"\n");
 	s->pw_reload++;
 	ticks(d, 1);
-	check("damaged: the default", d->n_nodes, 1);
-	check("which was there all along", fake_pw.loads, 5);
+	check("damaged: no desktop devices", d->n_nodes, 0);
+	check("no device loaded for damaged config", fake_pw.loads, 5);
 
 	/* none at all */
 	write_conf("# none\n");
 	s->pw_reload++;
 	ticks(d, 1);
+	settle_graph(d);
 	check("an empty list", d->n_nodes, 0);
 	check("nothing made", s->pw_nodes, 0);
 	check("nothing linked", s->sink_linked, 0);
@@ -796,23 +1102,48 @@ static void add_link(struct data *d, uint32_t id, uint32_t from, uint32_t to)
 	    NULL, NULL);
 }
 
+static void check_card_nodes(struct ofm_shm *s)
+{
+	static struct data d;
+	engine_init(&d, s);
+	fake_backend.out_node_card = "Fireface UFX III";
+	fake_backend.out_node_prefix = NULL;
+	add(&d, 100, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-ufx2",
+	    PW_KEY_NODE_NICK, "Fireface UFX II (123)", NULL, NULL);
+	add(&d, 101, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-ufx3",
+	    PW_KEY_NODE_NICK, "Fireface UFX III (123)", NULL, NULL);
+	add(&d, 102, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_input.usb-ufx3",
+	    PW_KEY_NODE_NICK, "Fireface UFX III (123)", NULL, NULL);
+	check("registry nickname finds UFX III playback", device_node(&d, false) == obj_find(&d, 101), 1);
+	check("registry nickname finds UFX III capture", device_node(&d, true) == obj_find(&d, 102), 1);
+	registry_global_remove(&d, 101);
+	check("UFX II is not UFX III", device_node(&d, false) == NULL, 1);
+	add(&d, 103, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-ufx3",
+	    "alsa.card_name", "Fireface UFX III (123)", PW_KEY_NODE_NICK, "Custom name");
+	check("ALSA card name takes precedence over nickname",
+	      device_node(&d, false) == obj_find(&d, 103), 1);
+	fake_backend.out_node_card = NULL;
+}
+
 static void check_ports(struct ofm_shm *s)
 {
 	static struct data d;
+	static struct routing routing;
 	struct obj *from[2], *to[2];
 	char name[32];
 
 	engine_init(&d, s);
 	fake_backend.out_node_prefix = "alsa_output.usb-test";
 	fake_pw.present = true;
-	d.no_autolink = 1;        /* no links are made here; the registry's are looked at */
-	write_conf("sink openface_mixer_playback_test 0 1 0 1 0 1 Openface Mixer Playback\n"
+	d.no_autolink = 1;        /* registry links are supplied by the test */
+	write_conf("sink-unlinked openface_mixer_playback_test 0 1 0 1 0 1 Openface Mixer Playback\n"
 		   "sink openface_mixer_test_play_3_4 2 3 2 3 -1 -1 Openface Music\n"
 		   "source openface_mixer_test_in_2 1 -1 1 -1 1 -1 Openface Mic\n"
 		   "source openface_mixer_test_in_3_4 2 3 2 3 -1 -1 Openface Line\n");
 	nodes_load(&d);
 	pw_connect(&d);
 	check("four made", s->pw_nodes, 4);
+	check("desktop sink retains its hardware mapping", d.nodes[0]->cfg.desktop_chan[0][1], 1);
 
 	/* the interface's nodes, in Pro Audio: 4 playback and 4 capture channels */
 	add(&d, 100, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "alsa_output.usb-test.pro-output-0",
@@ -826,10 +1157,17 @@ static void check_ports(struct ofm_shm *s)
 		add_port(&d, 120 + c, 101, name, true);
 	}
 	/* the loopbacks' ends the engine links */
-	add(&d, 200, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "openface_mixer_playback_test.out",
+	d.no_autolink = 1;        /* the remaining registry's links are supplied by the test */
+	add(&d, 200, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "ofm.monitor",
 	    NULL, NULL, NULL, NULL);
 	add_port(&d, 201, 200, "output_FL", true);
 	add_port(&d, 202, 200, "output_FR", true);
+	add(&d, 203, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "ofm",
+	    NULL, NULL, NULL, NULL);
+	add_port(&d, 204, 203, "Openface Mixer Playback/audio_in 1", false);
+	add_port(&d, 205, 203, "Openface Mixer Playback/audio_in 2", false);
+	add_port(&d, 206, 203, "monitor_Openface Mixer Playback/audio_in 1", true);
+	add_port(&d, 207, 203, "monitor_Openface Mixer Playback/audio_in 2", true);
 	add(&d, 210, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, "openface_mixer_test_play_3_4.out",
 	    NULL, NULL, NULL, NULL);
 	add_port(&d, 211, 210, "output_FL", true);
@@ -841,59 +1179,137 @@ static void check_ports(struct ofm_shm *s)
 	    NULL, NULL, NULL, NULL);
 	add_port(&d, 231, 230, "input_FL", false);
 	add_port(&d, 232, 230, "input_FR", false);
+	memset(&routing, 0, sizeof(routing));
+	routing_plan_make(&d, &routing.plan);
+	d.routing = &routing;
+	char routing_name[96];
+	snprintf(routing_name, sizeof(routing_name), "ofm-mixer-%s", fake_key);
+	add(&d, 240, PW_TYPE_INTERFACE_Node, PW_KEY_NODE_NAME, routing_name,
+	    NULL, NULL, NULL, NULL);
+	add_port(&d, 260, 240, routing.plan.channels[0].output, true);
+	add_port(&d, 261, 240, routing.plan.channels[1].output, true);
+	int capture = 0;
+	for (unsigned int i = 0; i < routing.plan.count; i++)
+		if (routing.plan.channels[i].capture) {
+			add_port(&d, 241 + capture, 240, routing.plan.channels[i].output, true);
+			add_port(&d, 250 + capture, 240, routing.plan.channels[i].input, false);
+			add_link(&d, 320 + capture, 121 + capture, 250 + capture);
+			capture++;
+		}
 
-	check("the playback sink: two channels", node_ports(&d, d.nodes[0], from, to), 2);
-	check("its left to playback 1", from[0]->id * 1000 + to[0]->id, 201110);
-	check("its right to playback 2", from[1]->id * 1000 + to[1]->id, 202111);
+	check("aggregate uses its multichannel linker", node_ports(&d, d.nodes[0], from, to), 0);
 	check("Music", node_ports(&d, d.nodes[1], from, to), 2);
 	check("to playback 3/4", to[0]->id * 1000 + to[1]->id, 112113);
 	check("a mono source", node_ports(&d, d.nodes[2], from, to), 1);
-	check("from capture 2", from[0]->id * 1000 + to[0]->id, 121221);
+	check("from processed capture 2", from[0]->id * 1000 + to[0]->id, 241221);
 	check("a stereo source", node_ports(&d, d.nodes[3], from, to), 2);
-	check("from capture 3/4", from[0]->id * 1000 + from[1]->id, 122123);
+	check("from processed capture 3/4", from[0]->id * 1000 + from[1]->id, 242243);
 	check("into its left and right", to[0]->id * 1000 + to[1]->id, 231232);
 	check("none linked yet", s->pw_linked, 0);
+	check("no external desktop playback", external_playback_linked(&d), 0);
 
 	/* once PipeWire has the links, they count */
+	check("not all", s->sink_linked, 0);
 	add_link(&d, 300, 201, 110);
 	add_link(&d, 301, 202, 111);
-	check("one linked", s->pw_linked, 1);
-	check("not all", s->sink_linked, 0);
+	check("separate loopback ports do not count as desktop links", s->pw_linked, 0);
+	add_link(&d, 308, 206, 110);
+	add_link(&d, 309, 207, 111);
+	settle_graph(&d);
+	check("desktop output needs mixer hardware links too", s->desktop_play_link[0], 0);
+	add_link(&d, 310, 260, 110);
+	add_link(&d, 311, 261, 111);
+	check("graph change deferred", s->desktop_play_link[0], 0);
+	pw_tick(&d);
+	check("graph waits for a quiet interval", s->desktop_play_link[0], 0);
+	settle_graph(&d);
+	check("desktop output hardware paths linked", s->desktop_play_link[0], 1);
+	check("mono and stereo capture hardware linked", s->desktop_capture_link[0],
+	      (1u << 2) | (1u << 5));
+	registry_global_remove(&d, 321);
+	settle_graph(&d);
+	check("partial stereo capture is not linked", s->desktop_capture_link[0], 1u << 2);
+	add_link(&d, 321, 122, 251);
+	settle_graph(&d);
+	check("stereo capture hardware recovered", s->desktop_capture_link[0],
+	      (1u << 2) | (1u << 5));
+	check("hardware links alone do not retain engine", external_playback_linked(&d), 0);
+	check("desktop hardware pair linked", s->pw_linked, 1);
+	add_link(&d, 307, 400, 204);
+	check("external playback retains engine", external_playback_linked(&d), 1);
+	registry_global_remove(&d, 307);
+	check("disconnected playback releases engine", external_playback_linked(&d), 0);
 	add_link(&d, 302, 211, 112);
 	add_link(&d, 303, 212, 113);
-	add_link(&d, 304, 121, 221);
-	check("three linked", s->pw_linked, 3);
-	add_link(&d, 305, 122, 231);
-	add_link(&d, 306, 123, 232);
-	check("all", s->sink_linked, 1);
+	add_link(&d, 304, 241, 221);
+	settle_graph(&d);
+	check("three nodes linked", s->pw_linked, 3);
+	add_link(&d, 305, 242, 231);
+	add_link(&d, 306, 243, 232);
+	settle_graph(&d);
+	check("all nodes linked", s->sink_linked, 1);
 
 	/* quad speed: Music and Line go, and the rest stay linked */
 	s->rate = 192000;
 	pw_tick(&d);
-	check("two made at 192 kHz", s->pw_nodes, 2);
-	check("both linked", s->sink_linked, 1);
+	settle_graph(&d);
+	check("aggregate and mono source remain at 192 kHz", s->pw_nodes, 2);
+	check("remaining nodes linked", s->pw_linked, 2);
+	check("remaining nodes complete", s->sink_linked, 1);
 	s->rate = 48000;
 	pw_tick(&d);
+	settle_graph(&d);
 
-	/* a stereo profile: the first two channels are FL and FR */
+	/* losing an interface port makes the aggregate incomplete */
 	registry_global_remove(&d, 110);
-	add_port(&d, 140, 100, "playback_FL", false);
-	add_port(&d, 141, 100, "playback_FR", false);
-	check("stereo profile", node_ports(&d, d.nodes[0], from, to), 2);
-	check("to FL and FR", to[0]->id * 1000 + to[1]->id, 140141);
-	check("3/4 is not there", node_ports(&d, d.nodes[1], from, to), 2);
-	check("but AUX2 and AUX3 are", to[0]->id, 112);
+	settle_graph(&d);
+	check("desktop output hardware disconnected", s->desktop_play_link[0], 0);
+	check("aggregate hardware pair incomplete", desktop_link(&d, d.nodes[0]), 0);
+	check("linked output pair remains available", node_ports(&d, d.nodes[1], from, to), 2);
 
 	/* the interface's node goes (unplugged): nothing linked, nothing made again */
 	int loads = fake_pw.loads;
 	registry_global_remove(&d, 100);
+	settle_graph(&d);
 	check("not linked to a missing interface", node_ports(&d, d.nodes[0], from, to), 0);
 	check("sinks unlinked", s->sink_linked, 0);
 	check("and left as they are", fake_pw.loads, loads);
 
 	remove_conf();
 	fake_backend.out_node_prefix = NULL;
+	d.routing = NULL;
 	nodes_free(&d);
+}
+
+static void check_assigned_ports_keep_engine(struct ofm_shm *s)
+{
+	static struct data d;
+
+	engine_init(&d, s);
+	write_conf("sink-unlinked test 0 1 0 1 -1 -1 ofm:Main\n");
+	nodes_load(&d);
+	s->exit_when_idle = 1;
+	d.core = (struct pw_core *)&fake_pw;
+	d.exit_sync = 17;
+	check_exit(&d);
+	check("assigned ports cancel pending exit without clients", d.exit_sync, 0);
+	d.core = NULL;
+	d.exit_sync = 17;
+	check_exit(&d);
+	check("assigned ports cancel pending exit without PipeWire", d.exit_sync, 0);
+	write_conf("source test 0 -1 0 -1 -1 -1 ofm:Mic\n");
+	nodes_load(&d);
+	d.exit_sync = 17;
+	check_exit(&d);
+	check("capture alone retains engine without PipeWire", d.exit_sync, 0);
+	d.core = (struct pw_core *)&fake_pw;
+	d.exit_sync = 17;
+	check_exit(&d);
+	check("capture alone retains engine without clients", d.exit_sync, 0);
+	s->exit_when_idle = 0;
+	d.core = NULL;
+	nodes_free(&d);
+	remove_conf();
 }
 
 /* ---------- the loopback's arguments ---------- */
@@ -903,11 +1319,23 @@ static void check_args(void)
 	static struct data d;
 	struct pw_node_cfg cfg[3];
 	static struct pw_node nodes[3];
-	char args[1024];
+	char args[16384];
 
 	d.be = &ofm_backend_digiface;
-	nodes_default(&d, &cfg[0]);
-	check("the Digiface's sink", parse("source openface_mixer_in_1 0 -1 0 -1 0 -1 Openface Mic\n"
+	check("missing config creates no device", nodes_default(&d, &cfg[0]), 0);
+	check("two selected outputs make one sink",
+	      parse("sink-unlinked openface_mixer_playback 0 1 0 1 0 1 ofm:Main\n"
+		    "sink-unlinked openface_mixer_play_3_4 2 3 2 3 2 3 ofm:Phones\n"
+		    "sink-unlinked openface_mixer_play_5_6 4 5 4 5 4 5 ofm:Booth\n",
+		    cfg, 3), 1);
+	check("aggregate config", cfg[0].aggregate, 1);
+	check("six sink ports", cfg[0].n_channels, 6);
+	check("aggregate retains last pair PCM mapping", cfg[0].desktop_chan[0][5], 5);
+	check("high hardware PCM indices accepted",
+	      parse("sink-unlinked test 92 93 -1 -1 -1 -1 ofm:High\n", &cfg[2], 1), 1);
+	check("high hardware PCM mapping retained", cfg[2].desktop_chan[0][1], 93);
+	check("a source and another sink", parse("source openface_mixer_in_1 0 -1 0 -1 0 -1 "
+						"Openface Mic\n"
 					   "sink openface_mixer_play_3_4 2 3 2 3 -1 -1 Music\n",
 					   &cfg[1], 2), 2);
 	for (int i = 0; i < 3; i++) {
@@ -915,27 +1343,126 @@ static void check_args(void)
 		d.nodes[i] = &nodes[i];
 	}
 	d.n_nodes = 3;
-	/* the first sink's, word for word what the engine always gave the playback sink */
+	/* the first sink is a virtual desktop device */
 	node_args(&d, &nodes[0], args, sizeof(args));
-	check("playback sink", strcmp(args,
-		"{ node.description = \"Openface Mixer Playback\""
-		"  capture.props = { node.name = \"openface_mixer_playback\" media.class = Audio/Sink"
-		"                    audio.position = [ FL FR ] priority.session = 100 priority.driver = 100 }"
-		"  playback.props = { node.name = \"openface_mixer_playback.out\" node.autoconnect = false"
-		"                     node.dont-reconnect = true audio.position = [ FL FR ] } }"), 0);
+	check("one named virtual sink",
+	      strcmp(args,
+		"{ node.description = \"digiface: Openface Mixer Desktop Audio\""
+		" node.group = \"OpenfaceMixer\""
+		" application.name = \"Openface Mixer\" audio.position = [ FL FR FLC FRC SL SR ]"
+		" capture.props = { node.name = \"ofm\" media.class = Audio/Sink"
+		" monitor.channel-volumes = true"
+		" node.device-port-name-prefix = \"\""
+		" node.channel-names = [ \"Main/audio_in 1\" \"Main/audio_in 2\""
+		" \"Phones/audio_in 1\" \"Phones/audio_in 2\""
+		" \"Booth/audio_in 1\" \"Booth/audio_in 2\" ] }"
+		" playback.props = { node.name = \"ofm.monitor\" node.autoconnect = false"
+		" node.dont-reconnect = true } }"), 0);
+	check("desktop sink does not claim default", strstr(args, "priority.") == NULL, 1);
+	d.be = &ofm_backend_ufxfw;
 	node_args(&d, &nodes[1], args, sizeof(args));
 	check("a mono source", strcmp(args,
-		"{ node.description = \"Openface Mic\""
+		"{ node.description = \"ufxfw: Openface Mic\" node.group = \"OpenfaceMixer\""
 		"  capture.props = { node.name = \"openface_mixer_in_1.in\" node.autoconnect = false"
 		"                    node.dont-reconnect = true audio.position = [ MONO ] }"
 		"  playback.props = { node.name = \"openface_mixer_in_1\" media.class = Audio/Source"
 		"                     audio.position = [ MONO ] } }"), 0);
+	d.be = &ofm_backend_ufx3;
 	node_args(&d, &nodes[2], args, sizeof(args));
 	check("a second sink is no default", strstr(args, "priority") == NULL, 1);
+	check("legacy playback sink identifies its mixer",
+	      strstr(args, "node.description = \"ufx3: Music\"") != NULL, 1);
 	check("named", strstr(args, "node.name = \"openface_mixer_play_3_4.out\"") != NULL, 1);
 	nodes[0].cfg.source = true;
 	node_args(&d, &nodes[2], args, sizeof(args));
 	check("the first sink is", strstr(args, "priority.session = 100") != NULL, 1);
+}
+
+static void check_engine_defaults(void)
+{
+	struct data d;
+
+	engine_defaults(&d);
+	check("selected desktop PipeWire ports enabled", d.no_sink, 0);
+	check("automatic hardware links enabled by default", d.no_autolink, 0);
+}
+
+static void check_desktop_hardware_gate(struct ofm_shm *s)
+{
+	static struct data d;
+	static struct pw_node node;
+
+	engine_init(&d, s);
+	d.core = (struct pw_core *)&fake_pw;
+	d.hw_ticks = 1;
+	d.n_nodes = 1;
+	node.cfg.aggregate = true;
+	node.cfg.playback_enabled = true;
+	d.nodes[0] = &node;
+	nodes_apply(&d);
+	check("no desktop sink without connected hardware", fake_pw.loads, 0);
+
+	fake.open = true;
+	pw_tick(&d);
+	check("desktop sink created when hardware connects", fake_pw.loads, 1);
+	check("hardware availability recorded", d.pw_hw_open, 1);
+
+	fake.open = false;
+	pw_tick(&d);
+	check("desktop sink removed when hardware disconnects", fake_pw.unloads, 1);
+	check("hardware disconnection recorded", d.pw_hw_open, 0);
+	node.module = NULL;
+	d.n_nodes = 0;
+}
+
+/* What the audio thread counts for the log: a cycle that does not follow on from the last (by
+ * sample position or by time) is a skip; a rate change or the first cycle is not. */
+static void check_glitch_watch(void)
+{
+	static struct glitch_watch w;
+	struct spa_io_clock clock = { .rate = { 1, 48000 }, .duration = 1024 };
+	const uint64_t period = 1024ull * 1000000000 / 48000;
+
+	/* nsec 0: the lateness check is left out, so only skips are counted here */
+	clock.position = 4096;
+	glitch_watch_cycle(&w, &clock);
+	check("first cycle is no skip", atomic_load(&w.skips), 0);
+	clock.position += 1024;
+	glitch_watch_cycle(&w, &clock);
+	check("following cycle is no skip", atomic_load(&w.skips), 0);
+	clock.position += 2048;                 /* one cycle never came */
+	glitch_watch_cycle(&w, &clock);
+	check("position jump is a skip", atomic_load(&w.skips), 1);
+	clock.rate.denom = 96000;               /* the graph changed rate: positions start again */
+	clock.position = 0;
+	glitch_watch_cycle(&w, &clock);
+	check("rate change is no skip", atomic_load(&w.skips), 1);
+	check("quantum recorded", atomic_load(&w.quantum), 1024);
+	check("no lateness without a cycle time", atomic_load(&w.late), 0);
+
+	/* by time: the position follows on, but the cycle started three periods after the last */
+	memset(&w, 0, sizeof(w));
+	clock.rate.denom = 48000;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	uint64_t t = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec + 1000000000;  /* not late */
+	clock.position = 0, clock.nsec = t;
+	glitch_watch_cycle(&w, &clock);
+	clock.position += 1024, clock.nsec = t + period;
+	glitch_watch_cycle(&w, &clock);
+	check("on-time cycle is no skip", atomic_load(&w.skips), 0);
+	clock.position += 1024, clock.nsec = t + 4 * period;
+	glitch_watch_cycle(&w, &clock);
+	check("time gap is a skip", atomic_load(&w.skips), 1);
+	check("cycles that start in time are not late", atomic_load(&w.late), 0);
+
+	/* a cycle this node starts a whole period after the driver did */
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	clock.position += 1024;
+	clock.nsec = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec - period;
+	glitch_watch_cycle(&w, &clock);
+	check("late cycle counted", atomic_load(&w.late), 1);
+	check("lateness recorded", atomic_load(&w.late_max_us) >= period / 1000, 1);
 }
 
 int main(void)
@@ -954,11 +1481,17 @@ int main(void)
 	check_meters(s);
 	check_meter_rates();
 	check_object_cap(s);
+	check_graph_batching(s);
 	check_pipewire(s);
 	check_nodes_parse();
-	check_nodes(s);
-	check_ports(s);
+	check_routing_plan();
+	check_capture_levels(s);
+	check_card_nodes(s);
+	check_assigned_ports_keep_engine(s);
 	check_args();
+	check_engine_defaults();
+	check_desktop_hardware_gate(s);
+	check_glitch_watch();
 	rmdir(config);
 	if (!failed)
 		printf("test_engine_loop: ok\n");

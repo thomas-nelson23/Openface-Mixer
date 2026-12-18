@@ -1,27 +1,32 @@
-"""Right-hand panel: device choice, the device's clock/port settings, card profile and hardware
-mixer status."""
+"""The settings window: a landscape window with tabs down its left side (Interface, Control
+Room, Desktop Audio, View, Remote Control, Mix Files, About) and a status strip along the
+bottom. The sections are built as boxes and placed on the tabs' pages by title (PLACE)."""
 import html
+import re
 import threading
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
-    QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import hdspe, sinks, theme, updater
-from .config import PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_update_prefs, save_ui
-from .devices import DEVICES, connected, group_title
+from .config import (
+    PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_ui, load_update_prefs, save_ui,
+)
+from .devices import DEVICES, UFX_INPUT_DEVICES, connected, group_title
 from .hardware import (
     FORCE_QUANTUM, FORCE_RATE, PW_QUANTA, PW_RATES, Hardware, pw_clock, set_card_profile,
     set_pw_clock,
 )
-from .model import N_SLOTS, speed_mode
-from .theme import SANS, Section, caption_html, font, key_label, px
+from .model import CONTROL_ROOM_VIEW, N_SLOTS
+from .theme import SANS, Section, font, key_label, px
 
 # Every keyboard shortcut, by where it works: (where, ((keys, what they do), ...)). The list at
-# the bottom of the sidebar shows them, and README.md has the same list under "Keyboard
+# the About tab shows them, and README.md has the same list under "Keyboard
 # shortcuts" (tests/test_layout.py holds the two together). The Effects groups are for devices
 # with TotalMix FX.
 SHORTCUTS = (
@@ -63,6 +68,126 @@ SHORTCUTS = (
     )),
 )
 
+# The tabs, top to bottom: (key, title, what the page is about, icon). The icons are 16 px line
+# drawings in the look of the channel icons.
+TABS = (
+    ("interface", "Interface", "",
+     '<rect x="2" y="5" width="12" height="6" rx="1.5"/><path d="M5 8h.01M8 8h.01M11 8h.01"/>'),
+    ("control", "Control Room", "Speakers, headphones and talkback",
+     '<path d="M3 10V8a5 5 0 0 1 10 0v2"/><rect x="2" y="10" width="3" height="4" rx="1"/>'
+     '<rect x="11" y="10" width="3" height="4" rx="1"/>'),
+    ("desktop", "Desktop Audio", "Playback and recording devices the desktop sees",
+     '<rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M6 14h4M8 11v3"/>'),
+    ("view", "View", "What the mixer window shows",
+     '<path d="M4 3v10M8 3v10M12 3v10"/><path d="M2.5 6h3M6.5 10h3M10.5 5h3"/>'),
+    ("remote", "Remote Control", "Controllers on the network and on MIDI",
+     '<path d="M3 7a7 7 0 0 1 10 0M5 9.5a4 4 0 0 1 6 0"/><path d="M8 12.5h.01"/>'),
+    ("files", "Mix Files", "Back up, move or start over",
+     '<path d="M2 5V3.5h4l1.5 1.5H14v7.5H2z"/>'),
+    ("about", "About", "Updates and keyboard shortcuts",
+     '<circle cx="8" cy="8" r="6"/><path d="M8 7.5V11M8 5h.01"/>'),
+)
+# Where each section goes, by its title: (tab, column). A section that is not listed (a new one
+# of a device family, say) goes to the Interface tab's second column.
+PLACE = {
+    "GLOBAL": ("interface", 0), "STATUS": ("interface", 0), "CLOCK": ("interface", 0),
+    "OPTICAL PORTS": ("interface", 1), "INPUT STATUS": ("interface", 1),
+    "LEVELS": ("interface", 1), "OPTIONS": ("interface", 1),
+    "CONTROL ROOM": ("control", 0),
+    "OUTPUTS": ("desktop", 0), "INPUTS": ("desktop", 1),
+    "CHANNELS": ("view", 0), "METERS": ("view", 1), "WINDOW": ("view", 1),
+    "NETWORK REMOTE": ("remote", 0), "MACKIE CONTROL": ("remote", 1),
+    "MIX": ("files", 0),
+    "UPDATES": ("about", 0), "KEYBOARD SHORTCUTS": ("about", 1),
+}
+WIDE_TABS = ("control",)      # one section across the page; the others are columns
+
+
+def tab_icon(svg, size):
+    """A tab's icon: soft while the tab is not chosen, cyan while it is. None without QtSvg."""
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+    except ImportError:
+        return None
+    icon = QIcon()
+    for state, color in ((QIcon.Off, theme.SOFT), (QIcon.On, theme.CYAN)):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        QSvgRenderer((
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" '
+            f'stroke="{color.name()}" stroke-width="1.5" stroke-linecap="round" '
+            f'stroke-linejoin="round">{svg}</svg>').encode()).render(painter)
+        painter.end()
+        icon.addPixmap(pm, QIcon.Normal, state)
+    return icon
+
+
+class Page(QScrollArea):
+    """One tab's page: its title, a line on what it is about, and the sections in columns. It
+    scrolls when the window is too short for it."""
+
+    def __init__(self, key, title, about):
+        super().__init__()
+        self.key = key
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(px(12), px(16), px(12), px(12))
+        lay.setSpacing(px(2))
+        head = QLabel(title)
+        head.setObjectName("pagetitle")
+        head.setContentsMargins(px(14), 0, 0, 0)
+        lay.addWidget(head)
+        self.about = QLabel(about)
+        self.about.setObjectName("hint")
+        self.about.setContentsMargins(px(14), 0, 0, px(8))
+        lay.addWidget(self.about)
+        self.columns = QHBoxLayout()
+        self.columns.setSpacing(px(6))
+        lay.addLayout(self.columns, 1)
+        self._cols = []
+        self.setWidget(body)
+
+    def column(self, n):
+        while len(self._cols) <= n:
+            holder = QWidget()      # ignores its sections' widths, so the columns are equal
+            holder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            holder.setMinimumWidth(px(240))
+            col = QVBoxLayout(holder)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(0)
+            col.addStretch()
+            self._cols.append(col)
+            self.columns.addWidget(holder, 1)
+        return self._cols[n]
+
+    def add(self, section, n):
+        col = self.column(n)
+        col.insertWidget(col.count() - 1, section)     # above the column's stretch
+
+    def finish(self):
+        """A page with one column of narrow rows keeps it at a readable width."""
+        if len(self._cols) == 1 and self.key not in WIDE_TABS:
+            self.columns.addStretch(1)
+
+
+class _Placer:
+    """What the section builders add their boxes to: each goes to its tab (PLACE)."""
+
+    def __init__(self, panel):
+        self.panel = panel
+
+    def addWidget(self, section, *_args):
+        self.panel.place(section)
+
+    def addStretch(self):
+        pass
+
+
 UDEV_RULES = {"digiface": "70-rme-digiface.rules", "ff802": "70-rme-fireface.rules",
               "ff800": "70-rme-fireface.rules", "ff400": "70-rme-fireface.rules"}
 
@@ -92,6 +217,59 @@ def light(color, text=""):
     """A status value: a dot in the state's colour, then the words (the state never depends
     on telling the colours apart)."""
     return f"<span style='color:{color}'>●</span>" + (text and f"&nbsp;{text}")
+
+
+def desktop_audio_status(dev, st, status):
+    """Status and per-selection hardware links, not application connections."""
+    entries = []
+    for endpoint in st.get("desktop_endpoints") or []:
+        if not endpoint["enabled"]:
+            continue
+        for port in endpoint.get("inputs", []):
+            ch, stereo = port["ch"], port["stereo"]
+            name = dev.pair_label("in", ch, 1) if stereo else dev.chan_label("in", ch, 1)
+            original = sinks.capture_identity(port) // 2
+            if original != ch:
+                identity = (dev.pair_label("in", original, 1) if stereo
+                            else dev.chan_label("in", original, 1))
+                name += f" (device {identity})"
+            entries.append(("Input", f"{endpoint['name']}: {name}",
+                            "desktop_capture_links", sinks.capture_identity(port)))
+        if endpoint["enabled"]:
+            for ch in endpoint["pairs"]:
+                pcm = dev.pcm_channels("play", 1).index(ch)
+                label = sinks.output_label(dev, endpoint["layout"], ch)
+                entries.append(("Output", f"{endpoint['name']}: {label}",
+                                "desktop_play_links", pcm // 2))
+    if not entries:
+        return light(OFF, "None selected"), "No Desktop Audio hardware ports selected."
+
+    known = bool(status and status["processing"] and status.get("pipewire") and
+                 "desktop_play_links" in status and "desktop_capture_links" in status)
+    lines, linked = [], 0
+    for kind, name, key, bit in entries:
+        is_linked = known and bool(status[key][bit // 32] & (1 << (bit % 32)))
+        linked += is_linked
+        lines.append(f"{kind}: {name} — {'Linked' if is_linked else 'Not linked' if known else 'Unknown'}")
+    if not status:
+        value = light(RED, "Engine stopped")
+    elif not status["processing"]:
+        value = light(RED, "Engine not responding")
+    elif not status.get("pipewire"):
+        value = light(RED, "PipeWire unavailable")
+    elif not known:
+        value = light(OFF, "Link status unavailable")
+    elif linked == len(entries):
+        value = light(CYAN, "Linked")
+    else:
+        value = light(RED, f"{linked} of {len(entries)} linked")
+    return value, "Desktop Audio hardware links:\n" + "\n".join(lines)
+
+
+def speaker_pair(label):
+    """ "Front L / Front R" as a row key: "Front"; "Center / LFE" stays as it is."""
+    match = re.fullmatch(r"(.+) L / \1 R", label)
+    return match.group(1) if match else label
 
 
 def hw_color(state):
@@ -146,35 +324,6 @@ def read_failure(hw, short):
     if hw.error == "timeout":
         return "amixer did not answer", ""
     return "Can't read settings", hw.error or "The card's ALSA controls are not the expected ones."
-
-
-def desktop_audio(dev, lst, status):
-    """The Desktop audio row of STATUS: (value, tooltip), from the engine's status
-    (Engine.status()) and the device's sinks and sources (st["sinks"])."""
-    mode = speed_mode(status.get("rate"))
-
-    def where(e):
-        kind = sinks.kind_of(e)
-        label = (dev.pair_label if e["stereo"] else dev.chan_label)(kind, e["ch"], mode)
-        return f"{'playback' if kind == 'play' else 'input'} {label}"
-
-    here = [e for e in lst if sinks.pcm_map(dev, e)[(1, 2, 4).index(mode)][0] >= 0]
-    tip = "<br>".join(html.escape(f"{sinks.description(e['name'])}: " + (
-        where(e) if e in here else "not at this sample rate")) for e in lst)
-    if not status.get("pipewire", True):
-        return light(OFF, "PipeWire not running"), (
-            "The hardware mixer works without PipeWire. The desktop outputs and inputs come "
-            "back when it starts.")
-    if not here:
-        return light(OFF, "None at this rate" if lst else "None"), tip or (
-            "Right-click a playback or input channel to add one.")
-    made = status.get("pw_nodes", len(here))
-    linked = status.get("pw_linked", made if status["sink_linked"] else 0)
-    if made and linked == made:
-        return (f"Linked to {where(here[0])}" if made == 1 else f"{made} linked"), tip
-    short = dev.name.replace("RME ", "")
-    return light(RED, f"Not linked to the {short}" if not linked else
-                 f"{linked} of {made} linked"), tip
 
 
 def write_failure(why, dev, tool="amixer"):
@@ -235,70 +384,85 @@ class SyncLight(QLabel):
                         "Current source unknown")
 
 
-class Sidebar(QFrame):
-    """The settings panel docked to the window's right edge: one dark column with the sections
-    stacked and divided by hairlines, slid in and out by the Settings button."""
+class SettingsWindow(QFrame):
+    """The settings window: a window of its own above the mixer, wider than tall. It opens over
+    the middle of the mixer the first time and stays where it is put after that."""
     closed = Signal()
-    WIDTH = 268
+    WIDTH, HEIGHT = 900, 600
+    MIN_WIDTH, MIN_HEIGHT = 720, 420
 
     def __init__(self, panel, parent=None):
-        super().__init__(parent)
-        self.setObjectName("sidebar")
-        self.full_width = px(self.WIDTH) + px(8)     # room for the scroll bar
-        self.setFixedWidth(self.full_width)
+        super().__init__(parent, Qt.Tool)
+        self.setObjectName("sidebar")       # the name the stylesheet's settings rules go by
+        self.setWindowTitle("Settings")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        head = QHBoxLayout()
-        head.setContentsMargins(px(14), px(12), px(8), px(10))
-        title = QLabel(caption_html("Settings", QColor("white")))
-        head.addWidget(title, 1)
-        close = QToolButton()
-        close.setText("×")
-        close.setObjectName("sidebarclose")
-        close.setCursor(Qt.PointingHandCursor)
-        close.setToolTip("Hide settings (Ctrl+,)")
-        close.clicked.connect(self.closed.emit)
-        head.addWidget(close)
-        lay.addLayout(head)
-        # the panel scrolls instead of squashing its sections when the window is short
-        scroll = QScrollArea()
-        scroll.setWidget(panel)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        lay.addWidget(scroll, 1)
-        # the shortcut list opens at the very bottom: scroll down to it once it is laid out
-        panel.keys_btn.clicked.connect(lambda: QTimer.singleShot(
-            0, lambda: scroll.ensureWidgetVisible(panel.keys_list, 0, px(8))))
-        self._anim = QPropertyAnimation(self, b"maximumWidth", self)
-        self._anim.setDuration(180)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
-        self._open = True
+        lay.addWidget(panel)
+        self.panel = panel
+        self.setMinimumSize(px(self.MIN_WIDTH), px(self.MIN_HEIGHT))
+        self.resize(px(self.WIDTH), px(self.HEIGHT))
+        self._open = False
+        self._placed = False
 
     def is_open(self):
         return self._open
 
     def set_open(self, on, animate=True):
+        """animate is accepted for the callers of the slide-out panel this replaced."""
         if on == self._open:
             return
         self._open = on
-        self.setMinimumWidth(0)
-        self._anim.stop()
-        if not animate:
-            self.setMaximumWidth(self.full_width if on else 0)
-            return
-        self._anim.setStartValue(self.width())
-        self._anim.setEndValue(self.full_width if on else 0)
-        self._anim.start()
+        if on and self.parentWidget().isVisible():
+            self.show_over_parent()
+        else:
+            self.hide()
+
+    def first_rect(self):
+        """Where the window opens the first time: its size, cut to the display's, centred on
+        the mixer and kept on the display."""
+        parent = self.parentWidget()
+        screen = parent.screen().availableGeometry()
+        frame = parent.frameGeometry()
+        width = min(self.width(), screen.width())
+        height = min(self.height(), screen.height())
+        x = frame.center().x() - width // 2
+        y = frame.center().y() - height // 2
+        x = max(screen.left(), min(x, screen.right() + 1 - width))
+        y = max(screen.top(), min(y, screen.bottom() + 1 - height))
+        return x, y, width, height
+
+    def show_over_parent(self):
+        if not self._placed:
+            self._placed = True
+            x, y, width, height = self.first_rect()
+            self.resize(width, height)
+            self.move(x, y)
+        self.show()
+        self.raise_()
+
+    def closeEvent(self, event):
+        self.closed.emit()
+        super().closeEvent(event)
 
 
-class WideList(QComboBox):
-    """A box whose open list is as wide as its longest entry, however narrow the box is. The
-    wheel scrolls the settings past it and never changes it (as ChannelBox)."""
+class ClickOnlyComboBox(QComboBox):
+    """A settings list changes only when its popup is clicked."""
 
     def wheelEvent(self, e):
         e.ignore()
+
+
+class ClickOnlySpinBox(QSpinBox):
+    """A settings value changes only by clicking its arrows or typing."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class WideList(ClickOnlyComboBox):
+    """A box whose open list is as wide as its longest entry, however narrow the box is. The
+    wheel scrolls the settings past it and never changes it (as ChannelBox)."""
 
     def showPopup(self):
         # the entries' own width, plus the tick column and the list's padding and frame
@@ -323,20 +487,20 @@ class DeviceBox(WideList):
             self.setItemText(i, DEVICES[self.itemData(i)].name)
 
 
-class ChannelBox(QComboBox):
+class ChannelBox(ClickOnlyComboBox):
     """What updates follow. The wheel scrolls the settings past it and never changes it, so
     nobody lands on the testers' channel by scrolling."""
-
-    def wheelEvent(self, e):
-        e.ignore()
 
 
 class SettingsPanel(QWidget):
     device_selected = Signal(str)    # device key
     hw_changed = Signal()            # a device setting (Fireface) changed in st["hw"]
+    desktop_audio_changed = Signal() # selected desktop audio ports changed
+    desktop_renamed = Signal(str)    # a device was renamed here (its id): its strip follows
     notice = Signal(str)             # a short message for the window to show
     card_chosen = Signal()           # another card of the model (HDSPe): the engine restarts
     shown_changed = Signal()         # a SHOW option changed st["hidden"]
+    control_mixer_shown_changed = Signal()
     names_changed = Signal(bool)     # custom channel names on / off (st["custom_names"])
     meters_changed = Signal()        # a meter option changed (meter_prefs, saved in ui.json)
     layout_stored = Signal(int)      # store the channel layout shown in this slot
@@ -353,12 +517,9 @@ class SettingsPanel(QWidget):
         self.hw = hw
         self.dev = dev
         self.st = st
-        self.setFixedWidth(px(268))
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
+        lay = self._build_frame()
 
-        box = Section("DEVICE")
+        box = Section("DEVICE", collapsible=False)
         bl = QVBoxLayout(box)
         self.device = DeviceBox()
         for d in DEVICES.values():
@@ -366,14 +527,41 @@ class SettingsPanel(QWidget):
         self.device.setCurrentIndex(self.device.findData(dev.key))
         self.device.activated.connect(lambda i: self.device_selected.emit(self.device.itemData(i)))
         bl.addWidget(self.device)
-        self.card_combo = QComboBox()    # shown while there are several cards of an HDSPe model
+        self.card_combo = ClickOnlyComboBox()  # shown while there are several HDSPe cards
         self.card_combo.setToolTip("Which of these cards to mix")
         self.card_combo.activated.connect(self._card_chosen)
         self.card_combo.hide()
         bl.addWidget(self.card_combo)
-        lay.addWidget(box)
+        self.tab_column.insertWidget(0, box)
         self._card_name = None
         self._updating = False
+
+        if dev.key in UFX_INPUT_DEVICES:
+            global_box = Section("GLOBAL")
+            gl = QGridLayout(global_box)
+            self.mutes_toggle = QPushButton("Mute")
+            self.solos_toggle = QPushButton("Solo")
+            self.mutes_toggle.setCheckable(True)
+            self.solos_toggle.setCheckable(True)
+            for button, color in ((self.mutes_toggle, theme.MUTE), (self.solos_toggle, theme.SOLO)):
+                button.setStyleSheet(
+                    "QPushButton:checked, QPushButton:checked:hover{"
+                    f"background:{color.name()};border-color:{color.name()};color:#0b0f1c}}")
+            self.mutes_toggle.setToolTip("Temporarily clear or restore the active mutes")
+            self.solos_toggle.setToolTip("Temporarily clear or restore the active solos")
+            self.reverb_toggle = QPushButton("Reverb")
+            self.delay_toggle = QPushButton("Delay")
+            self.reverb_toggle.setCheckable(True)
+            self.delay_toggle.setCheckable(True)
+            self.global_fx_btn = QPushButton("FX controls…")
+            self.fx_presets_btn = QPushButton("FX presets")
+            gl.addWidget(self.mutes_toggle, 0, 0)
+            gl.addWidget(self.solos_toggle, 0, 1)
+            gl.addWidget(self.reverb_toggle, 1, 0)
+            gl.addWidget(self.delay_toggle, 1, 1)
+            gl.addWidget(self.global_fx_btn, 2, 0)
+            gl.addWidget(self.fx_presets_btn, 2, 1)
+            lay.addWidget(global_box)
 
         # one value per row, as the other sections, so the state can be read at a glance; what
         # to do about a problem goes in the note below the rows
@@ -381,9 +569,9 @@ class SettingsPanel(QWidget):
         el = QGridLayout(eng)
         if dev.key == "digiface":
             self._build_card_profile(el)
-        self.hw_label, self.routes_label, self.eng_label, self.sink_label = (
+        self.hw_label, self.routes_label, self.eng_label, self.desktop_audio_label = (
             self._status_row(el, key) for key in ("Hardware mixer", "Routes", "Engine",
-                                                  "Desktop audio"))
+                                                  "Desktop Audio"))
         self.status_note = QLabel()
         self.status_note.setObjectName("note")
         self.status_note.setWordWrap(True)
@@ -409,7 +597,7 @@ class SettingsPanel(QWidget):
         else:
             self._build_digiface(lay)
         self._build_pw_clock(self.clock_grid)
-        self._control_room_at = lay.count()   # add_control_room() slots its section here
+        self._build_desktop_audio(lay)
 
         self._build_ui_scale(lay, ui_scale)
         self._build_mix(lay)
@@ -419,32 +607,495 @@ class SettingsPanel(QWidget):
         eng.setToolTip(
             f"All mixing happens in the {dev.name}'s own DSP, like TotalMix: input monitoring "
             "has no added latency and the mix keeps running with the computer idle or the "
-            "engine stopped.\n\nDesktop audio: the outputs and inputs apps play to and record "
-            "from. Right-click a playback channel to add a desktop output on it, or an input "
-            "channel to add a desktop input.")
-        lay.addStretch()
+            "engine stopped.")
+        for page in self.pages.values():
+            page.finish()
+        self.pages["interface"].about.setText(dev.name.replace("RME ", ""))
+        saved = load_ui().get("settings_tab")
+        self.show_tab(saved if saved in self.pages else "interface")
 
-    def add_control_room(self, section):
-        """The main window's Control Room section, between the device sections and Display."""
-        self.layout().insertWidget(self._control_room_at, section)
+    def _build_frame(self):
+        """The window's frame: the tab column, the pages and the status strip. Returns what the
+        section builders add their boxes to."""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        tabs = QFrame()
+        tabs.setObjectName("settingstabs")
+        tabs.setFixedWidth(px(196))
+        self.tab_column = col = QVBoxLayout(tabs)
+        col.setContentsMargins(0, px(4), 0, px(10))
+        col.setSpacing(px(2))
+        self.stack = QStackedWidget()
+        self.pages, self.tab_buttons = {}, {}
+        self._tab_group = QButtonGroup(self)
+        buttons = QVBoxLayout()
+        buttons.setContentsMargins(px(8), 0, px(8), 0)
+        buttons.setSpacing(px(2))
+        for key, title, about, svg in TABS:
+            page = self.pages[key] = Page(key, title, about)
+            self.stack.addWidget(page)
+            b = self.tab_buttons[key] = QPushButton(title)
+            b.setObjectName("settingstab")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            icon = tab_icon(svg, px(16))
+            if icon is not None:
+                b.setIcon(icon)
+                b.setIconSize(QSize(px(16), px(16)))
+            b.clicked.connect(lambda _on=False, k=key: self._tab_clicked(k))
+            self._tab_group.addButton(b)
+            buttons.addWidget(b)
+        col.addLayout(buttons)
+        col.addStretch()
+        body.addWidget(tabs)
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
+        # the state of the engine and the hardware, whichever tab is open
+        strip = QFrame()
+        strip.setObjectName("settingsstrip")
+        sl = QHBoxLayout(strip)
+        sl.setContentsMargins(px(14), px(7), px(14), px(7))
+        sl.setSpacing(px(22))
+        self.strip_labels = {}
+        for key in ("Hardware mixer", "Engine", "Desktop Audio"):
+            label = self.strip_labels[key] = QLabel(f"{key} —")
+            sl.addWidget(label)
+        sl.addStretch()
+        outer.addWidget(strip)
+        return _Placer(self)
 
-    def add_before_updates(self, section):
-        """A section of the main window's (the network remote), just above Updates."""
-        self.layout().insertWidget(self.layout().indexOf(self._updates_box), section)
+    def place(self, section):
+        """Put a section on its tab's page (PLACE). Its heading does not fold there."""
+        tab, column = PLACE.get(section.title_text(), ("interface", 1))
+        section.set_foldable(False)
+        self.pages[tab].add(section, column)
+
+    def show_tab(self, key):
+        self.tab_buttons[key].setChecked(True)
+        self.stack.setCurrentWidget(self.pages[key])
+
+    def current_tab(self):
+        return self.stack.currentWidget().key
+
+    def _tab_clicked(self, key):
+        self.show_tab(key)
+        try:
+            save_ui(settings_tab=key)       # the window opens on the tab it was left on
+        except OSError:
+            pass
+
+    def reveal(self, widget):
+        """Open the tab that holds widget and scroll its page to it."""
+        for key, page in self.pages.items():
+            if page.isAncestorOf(widget):
+                self.show_tab(key)
+                page.ensureWidgetVisible(widget, 0, px(8))
+                return
+
+    def _show_strip(self):
+        for key, value in (("Hardware mixer", self.hw_label), ("Engine", self.eng_label),
+                           ("Desktop Audio", self.desktop_audio_label)):
+            self.strip_labels[key].setText(
+                f"<span style='color:{theme.DIM.name()}'>{key}</span>&nbsp;&nbsp;{value.text()}")
+
+    def _build_desktop_audio(self, lay):
+        """Two sections side by side: Outputs (what programs play to) and Inputs (what they
+        record from, a microphone say). Each device is a card edited in place; a device with
+        both appears in each, under the same name."""
+        self.desktop_audio_lists = {}
+        self.desktop_audio_add = {}
+        self.desktop_audio_notes = {}
+        for side, title, about, add in (
+                ("out", "OUTPUTS", "Programs play to these. Each is a device in your sound "
+                 "settings, on the interface channels you pick.", "Add output"),
+                ("in", "INPUTS", "Programs record from these, like a microphone. Pick the "
+                 "interface input your mic or source is on.", "Add input")):
+            box = Section(title, collapsible=False)
+            box.setObjectName("desktopDevices")
+            col = QVBoxLayout(box)
+            hint = QLabel(about)
+            hint.setObjectName("hint")
+            hint.setWordWrap(True)
+            col.addWidget(hint)
+            cards = QVBoxLayout()
+            cards.setContentsMargins(0, px(4), 0, 0)
+            cards.setSpacing(px(6))
+            col.addLayout(cards)
+            self.desktop_audio_lists[side] = cards
+            note = QLabel()
+            note.setObjectName("note")
+            note.setWordWrap(True)
+            note.hide()
+            col.addWidget(note)
+            self.desktop_audio_notes[side] = note
+            button = QPushButton(f"+  {add}")
+            button.setObjectName("addDevice")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(self._desktop_add_output if side == "out"
+                                   else self._desktop_add_input)
+            col.addWidget(button, 0, Qt.AlignLeft)
+            self.desktop_audio_add[side] = button
+            lay.addWidget(box)
+        self._refresh_desktop_audio_button()
+
+    # ---- Desktop Audio devices, edited in place ----
+
+    def _endpoints(self):
+        return [dict(e, pairs=list(e["pairs"]), inputs=[dict(p) for p in e.get("inputs", [])])
+                for e in self.st.get("desktop_endpoints") or []]
+
+    def _used_outputs(self, endpoints, skip):
+        """Playback channels the other enabled devices use."""
+        return {ch for e in endpoints if e["id"] != skip and e["enabled"]
+                for ch in sinks.endpoint_channels(e)}
+
+    def _free_outputs(self, endpoints, layout, skip=None, keep=()):
+        used = self._used_outputs(endpoints, skip)
+        free = []
+        for ch in sinks.output_choices(self.dev, layout):
+            chans = sinks.endpoint_channels({"layout": layout, "pairs": [ch]})
+            if ch in keep or not used.intersection(chans):
+                free.append(ch)
+        return free
+
+    def _unique_name(self, endpoints, base):
+        names = {e["name"] for e in endpoints}
+        n, name = 1, base
+        while name in names:
+            n += 1
+            name = f"{base} {n}"
+        return name
+
+    def _desktop_add_output(self):
+        endpoints = self._endpoints()
+        free = self._free_outputs(endpoints, "stereo")
+        if not free:
+            self._desktop_note("out", "Every output pair is in use. Switch a device off or "
+                               "change its channels first.")
+            return
+        if len(endpoints) >= sinks.MAX_DESKTOP_ENDPOINTS:
+            self._desktop_note("out", f"Up to {sinks.MAX_DESKTOP_ENDPOINTS} devices.")
+            return
+        endpoints.append(sinks.new_endpoint(self._unique_name(endpoints, "Desktop"), "stereo",
+                                            [free[0]]))
+        self._desktop_audio_apply(endpoints)
+
+    def _desktop_add_input(self):
+        endpoints = self._endpoints()
+        if len(endpoints) >= sinks.MAX_DESKTOP_ENDPOINTS:
+            self._desktop_note("in", f"Up to {sinks.MAX_DESKTOP_ENDPOINTS} devices.")
+            return
+        mono = sinks.capture_choices(self.dev)[0]
+        if not mono:
+            return
+        taken = {p["ch"] for e in endpoints for p in e.get("inputs", []) if not p["stereo"]}
+        ch = next((c for c, _ in mono if c not in taken), mono[0][0])
+        endpoints.append(sinks.new_endpoint(self._unique_name(endpoints, "Mic"), sinks.NO_OUTPUT,
+                                            [], inputs=[{"ch": ch, "stereo": False}]))
+        self._desktop_audio_apply(endpoints)
+
+    def _desktop_change(self, identity, change):
+        """Apply change(endpoint, endpoints) to one device; it returns False to drop it."""
+        endpoints = self._endpoints()
+        for i, endpoint in enumerate(endpoints):
+            if endpoint["id"] == identity:
+                if change(endpoint, endpoints) is False:
+                    endpoints.pop(i)
+                self._desktop_audio_apply(endpoints)
+                return
+
+    def _desktop_rename(self, identity, edit):
+        name = sinks.clean_name(edit.text())
+        if not name:
+            self._refresh_desktop_audio_button()     # an empty name puts the old one back
+            return
+        self._desktop_change(identity, lambda e, _all: e.update(name=name))
+        self.desktop_renamed.emit(identity)
+
+    def rename_desktop_device(self, identity, name):
+        self._desktop_change(identity, lambda e, _all: e.update(name=name))
+
+    def _desktop_toggle_enabled(self, identity, on):
+        self._desktop_change(identity, lambda e, _all: e.update(enabled=on))
+
+    def _desktop_set_layout(self, identity, layout):
+        def change(e, endpoints):
+            count = sinks.LAYOUTS[sinks.LAYOUT_NAMES[layout]][1]
+            old = [ch - ch % 2 if layout != "mono" and sinks.is_mono(e) else ch
+                   for ch in e["pairs"]]
+            free = self._free_outputs(endpoints, layout, e["id"])
+            pairs = [ch for ch in old if ch in free][:count]
+            pairs += [ch for ch in free if ch not in pairs][:count - len(pairs)]
+            if len(pairs) < count:
+                self._desktop_note("out", f"Not enough free output pairs for "
+                                   f"{sinks.LAYOUT_NAMES[layout]}.")
+                return None
+            e.update(layout=layout, pairs=pairs)
+        self._desktop_change(identity, change)
+
+    def _desktop_set_output(self, identity, index, ch):
+        def change(e, _all):
+            pairs = list(e["pairs"])
+            if ch in pairs:             # swap with the speaker that had it
+                pairs[pairs.index(ch)] = pairs[index]
+            pairs[index] = ch
+            e["pairs"] = pairs
+        self._desktop_change(identity, change)
+
+    def _desktop_remove_output(self, identity):
+        def change(e, _all):
+            if not e.get("inputs"):
+                return False
+            e.update(layout=sinks.NO_OUTPUT, pairs=[])
+        self._desktop_change(identity, change)
+
+    def _desktop_remove_input(self, identity, index=None):
+        def change(e, _all):
+            if index is None or len(e["inputs"]) <= 1:
+                if e["layout"] == sinks.NO_OUTPUT:
+                    return False
+                e["inputs"] = []
+            else:
+                e["inputs"].pop(index)
+        self._desktop_change(identity, change)
+
+    def _desktop_set_input_width(self, identity, stereo):
+        def change(e, _all):
+            pairs = {c for c, _ in sinks.capture_choices(self.dev)[1]}
+            ports = []
+            for port in e["inputs"]:
+                ch = port["ch"] - port["ch"] % 2 if stereo else port["ch"]
+                if stereo and ch not in pairs:
+                    continue
+                if {"ch": ch, "stereo": stereo} not in ports:
+                    ports.append({"ch": ch, "stereo": stereo})
+            if not ports:
+                return None
+            e["inputs"] = ports
+        self._desktop_change(identity, change)
+
+    def _desktop_set_input(self, identity, index, ch):
+        def change(e, _all):
+            port = e["inputs"][index]
+            e["inputs"][index] = {"ch": ch, "stereo": port["stereo"]}
+        self._desktop_change(identity, change)
+
+    def _desktop_add_input_channel(self, identity):
+        def change(e, _all):
+            stereo = bool(e["inputs"]) and e["inputs"][-1]["stereo"]
+            choices = sinks.capture_choices(self.dev)[int(stereo)]
+            taken = {p["ch"] for p in e["inputs"] if p["stereo"] == stereo}
+            ch = next((c for c, _ in choices if c not in taken), None)
+            if ch is None:
+                return None
+            e["inputs"].append({"ch": ch, "stereo": stereo})
+        self._desktop_change(identity, change)
+
+    def _desktop_note(self, side, text):
+        note = self.desktop_audio_notes[side]
+        note.setText(text)
+        note.setVisible(bool(text))
+
+    def _desktop_audio_apply(self, endpoints):
+        checked = sinks.checked_endpoints(endpoints, self.dev)
+        if len(checked) != len(endpoints):
+            names = {e["id"] for e in checked}
+            lost = next((e["name"] for e in endpoints if e["id"] not in names), "A device")
+            self._desktop_note("out", f"{lost} uses output channels another device has. "
+                               "Change its channels or switch the other device off first.")
+            self._refresh_desktop_audio_button(keep_note=True)
+            return
+        for side in self.desktop_audio_notes:
+            self._desktop_note(side, "")
+        if checked != self.st["desktop_endpoints"]:
+            self.st["desktop_endpoints"] = checked
+            self.desktop_audio_changed.emit()
+        self._refresh_desktop_audio_button()
+
+    def _desktop_audio_none(self):
+        if self.st["desktop_endpoints"]:
+            self.st["desktop_endpoints"] = []
+            self._refresh_desktop_audio_button()
+            self.desktop_audio_changed.emit()
+
+    def _desktop_card(self, endpoint, side):
+        """One device's card: on/off, name, format and remove along the top, then a row per
+        channel choice."""
+        card = QFrame()
+        card.setObjectName("deviceCard")
+        card.setProperty("off", not endpoint["enabled"])
+        card.endpoint_id = endpoint["id"]
+        v = QVBoxLayout(card)
+        v.setContentsMargins(px(10), px(8), px(8), px(8))
+        v.setSpacing(px(6))
+        top = QHBoxLayout()
+        top.setSpacing(px(6))
+        on = QCheckBox()
+        on.setChecked(endpoint["enabled"])
+        on.setToolTip("On: the device is in your sound settings. Off: it is kept here but "
+                      "not created.")
+        on.toggled.connect(lambda checked, i=endpoint["id"]: self._desktop_toggle_enabled(i, checked))
+        top.addWidget(on)
+        name = QLineEdit(endpoint["name"])
+        name.setObjectName("deviceName")
+        name.setMaxLength(sinks.NAME_MAX)
+        name.setToolTip("The name your sound settings show")
+        name.editingFinished.connect(
+            lambda i=endpoint["id"], edit=name: edit.isModified() and self._desktop_rename(i, edit))
+        top.addWidget(name, 1)
+        kind = ClickOnlyComboBox()
+        kind.setObjectName("deviceFormat")
+        if side == "out":
+            for title, (code, _n) in sinks.LAYOUTS.items():
+                kind.addItem(title, code)
+            kind.setCurrentIndex(max(0, kind.findData(endpoint["layout"])))
+            kind.setToolTip("Speaker layout")
+            kind.activated.connect(lambda i, box=kind, e=endpoint["id"]:
+                                   self._desktop_set_layout(e, box.itemData(i)))
+        else:
+            kind.addItem("Mono", False)
+            kind.addItem("Stereo", True)
+            kind.setCurrentIndex(int(endpoint["inputs"][0]["stereo"]))
+            kind.setToolTip("Mono for a microphone; stereo for a pair of inputs")
+            kind.activated.connect(lambda i, box=kind, e=endpoint["id"]:
+                                   self._desktop_set_input_width(e, box.itemData(i)))
+        top.addWidget(kind)
+        remove = QToolButton()
+        remove.setObjectName("removeDevice")
+        remove.setText("×")
+        remove.setCursor(Qt.PointingHandCursor)
+        remove.setToolTip("Remove this output" if side == "out" else "Remove this input")
+        remove.setAccessibleName(f"Remove {endpoint['name']}")
+        remove.clicked.connect(
+            (lambda _c=False, i=endpoint["id"]: self._desktop_remove_output(i)) if side == "out"
+            else (lambda _c=False, i=endpoint["id"]: self._desktop_remove_input(i)))
+        top.addWidget(remove)
+        v.addLayout(top)
+        grid = QGridLayout()
+        grid.setContentsMargins(px(24), 0, 0, 0)
+        grid.setHorizontalSpacing(px(6))
+        grid.setVerticalSpacing(px(4))
+        grid.setColumnMinimumWidth(0, px(72))
+        grid.setColumnStretch(1, 1)
+        endpoints = self.st.get("desktop_endpoints") or []
+        if side == "out":
+            layout = endpoint["layout"]
+            free = self._free_outputs(endpoints, layout, endpoint["id"], keep=endpoint["pairs"])
+            labels = sinks.LAYOUT_PAIR_LABELS[layout]
+            for index, ch in enumerate(endpoint["pairs"]):
+                label = ("Channel" if layout == "mono" else "Channels" if layout == "stereo"
+                         else speaker_pair(labels[index]))
+                grid.addWidget(key_label(label), index, 0)
+                box = ClickOnlyComboBox()
+                box.setObjectName("deviceChannel")
+                for choice in free:
+                    box.addItem(sinks.output_label(self.dev, layout, choice), choice)
+                box.setCurrentIndex(max(0, box.findData(ch)))
+                box.activated.connect(lambda i, b=box, e=endpoint["id"], n=index:
+                                      self._desktop_set_output(e, n, b.itemData(i)))
+                grid.addWidget(box, index, 1)
+            if endpoint.get("inputs"):
+                also = QLabel("Also records from " + ", ".join(
+                    sinks.input_label(self.dev, p) for p in endpoint["inputs"]) + " (Inputs)")
+                also.setObjectName("hint")
+                grid.addWidget(also, grid.rowCount(), 0, 1, 2)
+        else:
+            ports = endpoint["inputs"]
+            for index, port in enumerate(ports):
+                label = "Input" if len(ports) == 1 else f"Input {index + 1}"
+                grid.addWidget(key_label(label), index, 0)
+                box = ClickOnlyComboBox()
+                box.setObjectName("deviceChannel")
+                for ch, stereo in sinks.capture_choices(self.dev)[int(port["stereo"])]:
+                    box.addItem(sinks.input_label(self.dev, {"ch": ch, "stereo": stereo}), ch)
+                box.setCurrentIndex(max(0, box.findData(port["ch"])))
+                box.activated.connect(lambda i, b=box, e=endpoint["id"], n=index:
+                                      self._desktop_set_input(e, n, b.itemData(i)))
+                grid.addWidget(box, index, 1)
+                if len(ports) > 1:
+                    drop = QToolButton()
+                    drop.setObjectName("removeDevice")
+                    drop.setText("×")
+                    drop.setToolTip("Remove this channel")
+                    drop.clicked.connect(lambda _c=False, e=endpoint["id"], n=index:
+                                         self._desktop_remove_input(e, n))
+                    grid.addWidget(drop, index, 2)
+            more = QPushButton("+ Channel")
+            more.setObjectName("addChannel")
+            more.setCursor(Qt.PointingHandCursor)
+            more.setToolTip("Record more than one interface input in this device")
+            more.clicked.connect(lambda _c=False, e=endpoint["id"]:
+                                 self._desktop_add_input_channel(e))
+            grid.addWidget(more, len(ports), 1, Qt.AlignLeft)
+            if endpoint["pairs"]:
+                also = QLabel("Also plays to " + ", ".join(
+                    sinks.output_label(self.dev, endpoint["layout"], ch)
+                    for ch in endpoint["pairs"]) + " (Outputs)")
+                also.setObjectName("hint")
+                grid.addWidget(also, grid.rowCount(), 0, 1, 3 if len(ports) > 1 else 2)
+        v.addLayout(grid)
+        return card
+
+    def _refresh_desktop_audio_button(self, keep_note=False):
+        """Rebuild the device cards from st["desktop_endpoints"]."""
+        endpoints = self.st.get("desktop_endpoints") or []
+        for side, cards in self.desktop_audio_lists.items():
+            while cards.count():
+                item = cards.takeAt(0)
+                if item.widget():
+                    item.widget().hide()
+                    item.widget().deleteLater()
+            shown = [e for e in endpoints
+                     if (e["layout"] != sinks.NO_OUTPUT if side == "out" else e.get("inputs"))]
+            for endpoint in shown:
+                cards.addWidget(self._desktop_card(endpoint, side))
+            if not shown:
+                empty = QLabel("No outputs yet." if side == "out" else
+                               "No inputs yet. Add one to use an interface input as a "
+                               "microphone on this computer.")
+                empty.setObjectName("empty")
+                empty.setWordWrap(True)
+                cards.addWidget(empty)
+            if not keep_note:
+                self.desktop_audio_notes[side].hide()
+            self.desktop_audio_add[side].setEnabled(
+                len(endpoints) < sinks.MAX_DESKTOP_ENDPOINTS)
+
+    def add_section(self, section):
+        """A section the main window builds (Control Room, Network Remote, Mackie Control)."""
+        self.place(section)
+        self.pages[PLACE[section.title_text()][0]].finish()
+
+    def add_window_row(self, label, control):
+        """A row of the View tab's Window section that another panel owns (the tray icon)."""
+        grid = self.window_grid
+        r = grid.rowCount()
+        grid.addWidget(label, r, 0)
+        grid.addWidget(control, r, 1)
 
     def _build_ui_scale(self, lay, scale):
         self._scale_at_start = scale
-        disp = Section("DISPLAY")
+        # View tab: which channels show, the meters, and the window itself
+        disp = Section("CHANNELS")
         dl = QGridLayout(disp)
-        dl.addWidget(key_label("UI scale"), 0, 0)
-        self.scale_combo = QComboBox()
+        meters = Section("METERS")
+        ml = QGridLayout(meters)
+        window = Section("WINDOW")
+        self.window_grid = wl = QGridLayout(window)
+        wl.addWidget(key_label("UI scale"), 0, 0)
+        self.scale_combo = ClickOnlyComboBox()
         for s in UI_SCALES:
             self.scale_combo.addItem(f"{s * 100:g}%", s)
         if all(abs(scale - s) > 1e-6 for s in UI_SCALES):
             self.scale_combo.addItem(f"{scale * 100:g}%", scale)
         self.scale_combo.setCurrentIndex(self._scale_index(scale))
         self.scale_combo.activated.connect(self._scale_activated)
-        dl.addWidget(self.scale_combo, 0, 1)
+        wl.addWidget(self.scale_combo, 0, 1)
+        wl.setColumnStretch(1, 1)
+        ml.setColumnStretch(1, 1)
         self.scale_combo.setToolTip("Lays the whole window out larger or smaller, on top of the "
                                     "desktop's display scale. Applies right away.")
         self.names_box = QCheckBox("Custom channel names")
@@ -453,15 +1104,19 @@ class SettingsPanel(QWidget):
                                   "standard channel names.")
         self.names_box.toggled.connect(self.names_changed.emit)
         dl.addWidget(self.names_box, 1, 0, 1, 2)
-        # SHOW: hide whole channel groups (an unused ADAT port, ...) from the mixer and matrix
+        # SHOW: hide channel groups or the Control Room mixer section
         dl.addWidget(key_label("Show"), 2, 0, 1, 2)
         show = QGridLayout()
         show.setHorizontalSpacing(px(8))
         show.setVerticalSpacing(px(3))
         self.show_boxes = {}
-        for i, g in enumerate(self.dev.channel_groups()):
-            cb = self.show_boxes[g] = QCheckBox(group_title(g))
+        groups = [(g, group_title(g)) for g in self.dev.channel_groups()]
+        groups.append((CONTROL_ROOM_VIEW, "Cntrl Rm"))
+        for i, (g, label) in enumerate(groups):
+            cb = self.show_boxes[g] = QCheckBox(label)
             cb.setChecked(g not in self.st["hidden"])
+            if g == CONTROL_ROOM_VIEW:
+                cb.setToolTip("Show the Control Room mixer section in Hardware Outputs")
             cb.toggled.connect(lambda on, grp=g: self._show_toggled(grp, on))
             show.addWidget(cb, i // 3, i % 3)
         dl.addLayout(show, 3, 0, 1, 2)
@@ -496,22 +1151,24 @@ class SettingsPanel(QWidget):
             self.rms_box.setToolTip("Light each meter up to the average (RMS) level and dim it "
                                     "above, up to the peak.")
             self.rms_box.toggled.connect(lambda on: self._set_meters(meter_rms=on))
-            dl.addWidget(self.rms_box, row, 0, 1, 2)
+            ml.addWidget(self.rms_box, row, 0, 1, 2)
             row += 1
         self.hold_combo = self._meter_combo(
-            dl, row, "Peak hold", "How long the line above a meter stays at a peak", PEAK_HOLDS,
+            ml, row, "Peak hold", "How long the line above a meter stays at a peak", PEAK_HOLDS,
             prefs["peak_hold"], lambda v: f"{v:g} s", "peak_hold")
         self.over_combo = None      # a device that reports only a level: one sample clips
         if self.dev.meter_overs:
             self.over_combo = self._meter_combo(
-                dl, row + 1, "Clip after", "Full-scale samples in a row that light a meter's "
+                ml, row + 1, "Clip after", "Full-scale samples in a row that light a meter's "
                 "clip light", range(1, 11), prefs["over_samples"],
                 lambda v: "1 sample" if v == 1 else f"{v} samples", "over_samples")
         lay.addWidget(disp)
+        lay.addWidget(meters)
+        lay.addWidget(window)
 
     def _meter_combo(self, grid, row, label, tip, values, current, text, key):
         grid.addWidget(key_label(label), row, 0)
-        combo = QComboBox()
+        combo = ClickOnlyComboBox()
         for v in values if current in values else sorted((*values, current)):
             combo.addItem(text(v), v)
         combo.setCurrentIndex(combo.findData(current))
@@ -576,7 +1233,10 @@ class SettingsPanel(QWidget):
     def _show_toggled(self, group, on):
         hidden = [g for g in self.st["hidden"] if g != group]
         self.st["hidden"] = hidden if on else hidden + [group]
-        self.shown_changed.emit()
+        if group == CONTROL_ROOM_VIEW:
+            self.control_mixer_shown_changed.emit()
+        else:
+            self.shown_changed.emit()
 
     def _scale_index(self, scale):
         for i in range(self.scale_combo.count()):
@@ -647,17 +1307,13 @@ class SettingsPanel(QWidget):
         self._run_update_step("check")      # what this channel has
 
     def _build_shortcuts(self, lay):
-        """The keyboard shortcuts in one place. The list is long, so it is closed until asked
-        for."""
-        box = Section("KEYBOARD SHORTCUTS")
+        """The keyboard shortcuts in one place, beside Updates on the About tab."""
+        box = self.keys_box = Section("KEYBOARD SHORTCUTS")
         bl = QVBoxLayout(box)
-        self.keys_btn = QPushButton("Show")
-        self.keys_btn.setAccessibleName("Show keyboard shortcuts")
-        self.keys_btn.clicked.connect(self._toggle_shortcuts)
-        bl.addWidget(self.keys_btn)
         rows = ""
         for where, keys in SHORTCUTS:
-            if where.startswith("Effects") and self.dev.fx is None:
+            if (where.startswith("Effects") and self.dev.fx is None
+                    and self.dev.key not in UFX_INPUT_DEVICES):
                 continue
             rows += (f"<tr><td colspan='2' style='padding-top:{px(6)}px;"
                      f"color:{theme.DIM.name()}'>{where}</td></tr>")
@@ -668,14 +1324,7 @@ class SettingsPanel(QWidget):
         self.keys_list = QLabel(f"<table cellspacing='0' cellpadding='{px(1)}'>{rows}</table>")
         self.keys_list.setWordWrap(True)
         bl.addWidget(self.keys_list)
-        self.keys_list.hide()
         lay.addWidget(box)
-
-    def _toggle_shortcuts(self):
-        show = self.keys_list.isHidden()
-        self.keys_list.setVisible(show)
-        self.keys_btn.setText("Hide" if show else "Show")
-        self.keys_btn.setAccessibleName(f"{self.keys_btn.text()} keyboard shortcuts")
 
     def _waiting(self):
         """An update the last check found: new changes, or another branch to switch to."""
@@ -771,7 +1420,7 @@ class SettingsPanel(QWidget):
         clock = Section("CLOCK")
         cl = QGridLayout(clock)
         cl.addWidget(key_label("Clock source"), 0, 0)
-        self.sync_src = QComboBox()
+        self.sync_src = ClickOnlyComboBox()
         self.sync_src.activated.connect(lambda i: self._write("Sync Source", i))
         cl.addWidget(self.sync_src, 0, 1)
         self.cur_src = SyncLight(self.sync_src)    # lit while the device runs from that source
@@ -792,7 +1441,7 @@ class SettingsPanel(QWidget):
             pl.addWidget(lbl, 0, c)
         self.port_widgets = []
         for i in range(4):
-            fmt, led, rate, out = QLabel("—"), Led(), QLabel("—"), QComboBox()
+            fmt, led, rate, out = QLabel("—"), Led(), QLabel("—"), ClickOnlyComboBox()
             out.addItems(["ADAT", "S/PDIF"])
             out.setToolTip(f"Output {i + 1} format")
             out.activated.connect(lambda v, n=i + 1: self._write(f"Output {n} Format", v))
@@ -814,7 +1463,7 @@ class SettingsPanel(QWidget):
                     "while PipeWire plays." if self.dev.family == "hdspe" else
                     " The interface follows it.") + (
             " With an external clock, choose the rate the clock runs at.")
-        self.pw_rate, self.pw_quantum = QComboBox(), QComboBox()
+        self.pw_rate, self.pw_quantum = ClickOnlyComboBox(), ClickOnlyComboBox()
         self._pw_values = {}
         r = grid.rowCount()
         for i, (label, combo, key, text) in enumerate((
@@ -884,13 +1533,13 @@ class SettingsPanel(QWidget):
         self.pro_btn.clicked.connect(self._enable_pro)
         grid.addWidget(self.pro_btn, grid.rowCount(), 0, 1, 2)
 
-    # ------------------------------------------------------------------ Fireface 802, UCX II
+    # ------------------------------------------------------- Fireface 802, UCX II and UFX FW
     def _build_latter(self, lay):
-        """TotalMix's Settings dialog for the 802 and UCX II: clock, sync inputs and
+        """TotalMix's Settings dialog for latter-family devices: clock, sync inputs and
         AES/S/PDIF/optical options, from st["hw"]. Over FireWire the clock is the unit's own
         until a setting is changed here; the options can't be read from the unit."""
         hw, proto = self.st["hw"], self.dev.proto
-        self.ff_clock = QComboBox()
+        self.ff_clock = ClickOnlyComboBox()
         for key, label, _ in proto.CLOCK_SOURCES:
             self.ff_clock.addItem(label, key)
         self.ff_clock.activated.connect(
@@ -904,7 +1553,7 @@ class SettingsPanel(QWidget):
         rows = (getattr(proto, "FIREWIRE_OPTION_ROWS", proto.OPTION_ROWS)
                 if self.dev.bus == "FireWire" else proto.OPTION_ROWS)
         for r, (label, key, items) in enumerate(rows):
-            combo = QComboBox()
+            combo = ClickOnlyComboBox()
             for text, value in items:
                 combo.addItem(text, value)
             combo.setCurrentIndex(max(0, combo.findData(hw[key])))
@@ -977,7 +1626,7 @@ class SettingsPanel(QWidget):
         self.hw_changed.emit()
 
     def update_latter_status(self, word):
-        """word: the 802's sync status register, or the USB engine's clock report
+        """word: the 802/UFX sync status register, or the USB engine's clock report
         (Engine.status()["dev_status"]), or None."""
         proto = self.dev.proto
         decode = proto.decode_usb_status if self.dev.bus == "USB" else proto.decode_status
@@ -1026,7 +1675,7 @@ class SettingsPanel(QWidget):
         self.refresh_fw_settings()
 
     def _ff800_combo(self, key, items):
-        combo = QComboBox()
+        combo = ClickOnlyComboBox()
         for text, value in items:
             combo.addItem(text, value)
         combo.activated.connect(lambda i: self._set_hw(key, combo.itemData(i)))
@@ -1064,7 +1713,7 @@ class SettingsPanel(QWidget):
         model = self.dev.model
         combos = {}
         for role in hdspe.COMBOS:
-            combo = QComboBox()
+            combo = ClickOnlyComboBox()
             combo.activated.connect(lambda i, r=role: self._write_role(r, i))
             combos[role] = combo
         self.rd_combos = combos
@@ -1240,12 +1889,17 @@ class SettingsPanel(QWidget):
     def update_hw_mixer(self, status, engine_error=None):
         """status: Engine.status() dict, or None if the engine is not running (engine_error:
         why it could not be started)."""
+        self._update_hw_mixer(status, engine_error)
+        self._show_strip()
+
+    def _update_hw_mixer(self, status, engine_error):
+        value, tip = desktop_audio_status(self.dev, self.st, status)
+        self.desktop_audio_label.setText(value)
+        self.desktop_audio_label.setToolTip(tip)
         if status is None:
             self.hw_label.setText("—")
             self.routes_label.setText("—")
             self.eng_label.setText(light(RED, "Stopped"))
-            self.sink_label.setText("—")
-            self.sink_label.setToolTip("")
             self.show_status_note(html.escape(engine_error) if engine_error else
                                   "The hardware keeps its last mix. Start the engine to "
                                   "change it.")
@@ -1264,10 +1918,6 @@ class SettingsPanel(QWidget):
             self.routes_label.setText("—")
         self.eng_label.setText(light(CYAN, "Running") if status["processing"] else
                                light(RED, "Not responding"))
-        value, tip = desktop_audio(
-            self.dev, self.st.get("sinks", sinks.default_list(self.dev)), status)
-        self.sink_label.setText(value)
-        self.sink_label.setToolTip(tip)
         self.show_status_note(note)
         self.eng_btn.setText("Restart engine")
 

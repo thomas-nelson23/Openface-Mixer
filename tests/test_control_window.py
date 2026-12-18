@@ -1,6 +1,8 @@
 """The Control room section of the settings, on the real window offscreen: several Phones,
 where Talkback goes, the Dim and Recall amounts, and the ARC's two Phones keys."""
+import copy
 import unittest
+from unittest import mock
 
 from openface_mixer import control_room, model as m
 from tests.test_controls import QApplication, WindowCase
@@ -8,7 +10,14 @@ from tests.test_controls import QApplication, WindowCase
 if QApplication:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QScrollArea
+    from PySide6.QtWidgets import QMenu
+
+
+def menu_running(run):
+    class Menu(QMenu):
+        def exec(self, *_args):
+            run(self)
+    return Menu
 
 
 class ControlRoomTest(WindowCase):
@@ -51,10 +60,9 @@ class ControlRoomTest(WindowCase):
         menu = self.menu("phones")
         self.assertEqual([n for n, a in menu.items() if a.isChecked()],
                          ["AD1 3/4", "AD1 5/6", "AD1 7/8", "Phones"])
-        self.assertEqual([n for n, a in menu.items() if a.isEnabled()],
-                         ["AD1 3/4", "AD1 5/6", "AD1 7/8", "Phones"])      # full: untick first
-        for a in menu.values():
-            a.trigger()
+        self.assertEqual([n for n, a in menu.items() if a.isEnabled() and n],
+                         ["None", "AD1 3/4", "AD1 5/6", "AD1 7/8", "Phones"])
+        menu["None"].trigger()
         self.assertEqual(self.cr["phones"], [])
         self.assertEqual(self.panel.choices["phones"].currentText(), "None")
         self.assertTrue(all(a.isEnabled() for a in self.menu("phones").values()))
@@ -75,8 +83,298 @@ class ControlRoomTest(WindowCase):
         choice = self.panel.choices["phones"]
         choice.showPopup()
         self.assertTrue(choice.menu.isVisible())
-        self.assertEqual(len(choice.menu.actions()), len(self.w.out_pairs(all_pairs=True)))
+        self.assertEqual(len(choice.menu.actions()), len(self.w.out_pairs(all_pairs=True)) + 2)
         choice.menu.close()
+
+    def test_control_mixer_tracks_assignments_and_output_controls(self):
+        main = self.panel.combos["main"]
+        main.setCurrentIndex(main.findData(control_room.NO_PAIR))
+        main.activated.emit(main.currentIndex())
+        self.assertNotIn("Main Out", [s.name for s in self.w.control_strips])
+        before = [o["gain"] for o in self.st["out"]]
+        self.w.arc_encoder(-1)
+        self.w.recall_main()
+        self.w.command("mute-main")
+        self.assertEqual([o["gain"] for o in self.st["out"]], before)
+        self.assertFalse(self.w.tray_view()[0][3].enabled)
+        self.assertFalse(self.panel.recall_btn.isEnabled())
+        main.setCurrentIndex(main.findData(0))
+        main.activated.emit(main.currentIndex())
+        strip = next(s for s in self.w.control_strips if s.name == "Main Out")
+        ordinary = self.w.strips["out:0"]
+        self.addCleanup(self.st["out"][1].update, gain=0.0)
+        self.w.set_group(ordinary, 1)
+        self.w.set_group(self.w.strips["out:1"], 1)
+        self.assertEqual(strip.group, 1)
+        strip.fader.move_to(-6)
+        self.assertAlmostEqual(self.st["out"][0]["gain"], -6)
+        self.assertAlmostEqual(self.st["out"][1]["gain"], -6)
+        self.assertAlmostEqual(ordinary.fader.db(), -6)
+        strip.mute.click()
+        self.assertTrue(self.st["out"][0]["mute"])
+        self.assertTrue(ordinary.mute.isChecked())
+        ordinary.fader.move_to(-12)
+        self.assertAlmostEqual(strip.fader.db(), -12)
+        ordinary.mute.click()
+        self.assertFalse(strip.mute.isChecked())
+        self.menu("phones")["None"].trigger()
+        self.assertNotIn("Phones", [s.name for s in self.w.control_strips])
+
+    def test_desktop_outputs_do_not_add_control_room_strips(self):
+        self.addCleanup(self.set_desktop_pairs)
+        self.set_desktop_pairs(0, 2)
+        strips = {s.output_pair: s for s in self.w.control_strips}
+        self.assertEqual(sum(s.output_pair == 0 for s in self.w.control_strips), 1)
+        self.assertEqual(strips[0].name, "Main Out")
+        self.assertNotIn(1, strips)
+        self.assertFalse(self.w.strips["out:1"].isHidden())
+        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1, 2, 3]])
+        self.cr["phones"] = [1]
+        self.w.refresh_control_mixer()
+        self.assertEqual(next(s.name for s in self.w.control_strips if s.output_pair == 1), "Phones")
+        self.assertTrue(self.w.strips["out:1"].isHidden())
+        self.set_desktop_pairs(0)
+        self.assertIn(1, [s.output_pair for s in self.w.control_strips])
+        self.cr["phones"] = []
+        self.w.refresh_control_mixer()
+        self.assertFalse(self.w.strips["out:1"].isHidden())
+
+    def test_desktop_playback_master_is_independent_and_follows_desktop(self):
+        self.addCleanup(self.set_desktop_pairs)
+        self.set_desktop_pairs(0, 2, 4, 6, 8)
+        first, second = self.w.control_playback_strips
+        self.assertEqual((first.name, first.channels), ("Test 1", list(range(8))))
+        self.assertEqual((second.name, second.channels), ("Test 2", [8, 9]))
+        volume = self.w.desktop_volume
+        volume.values = {first.desktop_node: (0.0, False),
+                         second.desktop_node: (-3.0, False)}
+        self.w._refresh_desktop_volumes()
+        sends = copy.deepcopy(self.st["sends"]["play"])
+        first.fader.move_to(-13)
+        first.mute.click()
+        self.assertAlmostEqual(volume.values[first.desktop_node][0], -13)
+        self.assertTrue(volume.values[first.desktop_node][1])
+        self.assertEqual(volume.values[second.desktop_node], (-3.0, False))
+        self.assertEqual(self.st["sends"]["play"], sends)
+        volume.values[first.desktop_node] = (-9, False)
+        volume.changed.emit()
+        self.assertAlmostEqual(first.fader.db(), -9)
+        self.assertFalse(first.mute.isChecked())
+        self.w.row_play.set_folded(True)
+        self.assertTrue(first.folded)
+        self.w.row_play.set_folded(False)
+        self.st["desktop_endpoints"][0]["enabled"] = False
+        self.w.refresh_control_mixer()
+        self.assertEqual([s.name for s in self.w.control_playback_strips], ["Test 2"])
+
+    def test_desktop_playback_unavailable_device_is_disabled(self):
+        self.addCleanup(self.set_desktop_pairs)
+        self.set_desktop_pairs(0, 14)
+        strip = self.w.control_playback_strips[0]
+        self.w.desktop_volume.values.pop(strip.desktop_node, None)
+        self.w._refresh_desktop_volumes()
+        self.assertFalse(strip.isEnabled())
+        self.w.mode = 4
+        self.w.rebuild_all()
+        self.assertEqual(len(self.w.control_playback_strips), 1)
+        self.w.mode = 1
+        self.w.rebuild_all()
+
+    def test_many_desktop_strips_scroll_inside_pinned_playback_section(self):
+        self.addCleanup(self.set_desktop_pairs)
+        self.st["desktop_endpoints"] = [
+            {"id": f"scroll{i}", "name": f"Device {i}", "layout": "stereo",
+             "pairs": [2 * i], "enabled": True} for i in range(12)]
+        self.w.refresh_control_mixer()
+        self.settle()
+        room = self.w.control_playback
+        self.assertEqual(len(self.w.control_playback_strips), 12)
+        self.assertLessEqual(room.width(), self.w.width() // 2)
+        bar = room.horizontalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(bar.maximum())
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertEqual(room.geometry().right(), self.w.row_play.width() - 1)
+        before = room.geometry()
+        ordinary_bar = self.w.row_play.scroll.horizontalScrollBar()
+        ordinary_bar.setValue(ordinary_bar.maximum())
+        self.settle()
+        self.assertEqual(room.geometry(), before)
+        self.w.row_play.set_folded(True)
+        self.settle()
+        self.assertGreaterEqual(room.viewport().height(), self.w.control_playback_strips[0].height())
+        self.w.row_play.set_folded(False)
+
+    def test_display_control_room_toggle_also_hides_desktop_playback(self):
+        self.addCleanup(self.set_desktop_pairs)
+        box = self.w.settings.show_boxes[m.CONTROL_ROOM_VIEW]
+        self.addCleanup(box.setChecked, True)
+        self.set_desktop_pairs(0)
+        self.assertFalse(self.w.control_playback.isHidden())
+        self.assertFalse(self.w.control_playback_heading.isHidden())
+        box.setChecked(False)
+        self.assertTrue(self.w.control_playback.isHidden())
+        self.assertTrue(self.w.control_playback_heading.isHidden())
+        self.assertTrue(self.w.control_mixer.isHidden())
+        box.setChecked(True)
+        self.assertFalse(self.w.control_playback.isHidden())
+
+    def test_desktop_playback_strip_stereo_and_meter(self):
+        self.addCleanup(self.set_desktop_pairs)
+        self.set_desktop_pairs(0)
+        self.w.toggle_stereo("play", 0, False)
+        self.settle()
+        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1]])
+        src = [0.0] * m.N_SRC
+        out = [0.0] * (m.N_PAIRS * 2)
+        src[m.N_IN:m.N_IN + 2] = [0.6, 0.4]
+        with mock.patch.object(self.w.engine, "read_peaks",
+                               return_value=(src, out, src, out, src, out)):
+            self.w.update_meters()
+        self.assertEqual(self.w.control_playback_strips[0].meter.levels, [0.6])
+        self.w.toggle_stereo("play", 0, True)
+        self.settle()
+        self.assertEqual([s.channels for s in self.w.control_playback_strips], [[0, 1]])
+
+    def test_selected_speaker_b_is_controllable_without_main(self):
+        old_room = dict(self.cr)
+        self.addCleanup(self.cr.update, old_room)
+        self.addCleanup(self.set_desktop_pairs)
+        self.cr.update(main=control_room.NO_PAIR, main_b=1)
+        self.set_desktop_pairs(2)
+        strip = next(s for s in self.w.control_strips if s.output_pair == 1)
+        self.assertTrue(strip.isEnabled())
+        self.assertEqual(strip.pair, 1)
+
+    def test_speaker_b_and_folding(self):
+        combo = self.panel.combos["main_b"]
+        combo.setCurrentIndex(combo.findData(1))
+        combo.activated.emit(combo.currentIndex())
+        b = next(s for s in self.w.control_strips if s.name == "Speaker B")
+        self.assertEqual((b.pair, b.channels), (0, [2, 3]))
+        self.panel.buttons["speaker_b"].click()
+        b.fader.move_to(-8)
+        self.assertAlmostEqual(self.st["out"][0]["gain"], -8)
+        self.assertAlmostEqual(self.w.strips["out:0"].fader.db(), -8)
+        self.w.row_out.set_folded(True)
+        self.assertTrue(b.folded)
+        self.w.row_out.set_folded(False)
+        self.assertFalse(b.folded)
+        combo.setCurrentIndex(combo.findData(control_room.NO_PAIR))
+        combo.activated.emit(combo.currentIndex())
+        self.assertNotIn("Speaker B", [s.name for s in self.w.control_strips])
+
+    def test_destinations_and_assigned_output_visibility(self):
+        self.cr.update(main=0, main_b=1, phones=[16])
+        self.w.refresh_control_mixer()
+        strips = {s.name: s for s in self.w.control_strips}
+        for name, pair in (("Main Out", 0), ("Speaker B", 1), ("Phones", 16)):
+            destination = self.w.label("out", 2 * pair, True)
+            self.assertIn(destination, strips[name].destination.toolTip())
+            self.assertTrue(self.w.strips[f"out:{pair}"].isHidden())
+            self.assertGreaterEqual(self.w.submix.findData(pair), 0)
+            self.assertIn(pair, [row[0] for row in self.w.matrix.rows])
+        self.assertFalse(self.w.strips["out:2"].isHidden())
+        self.st["names"]["out:1"] = "Custom speaker"
+        self.w.rebuild_outputs()
+        speaker = next(s for s in self.w.control_strips if s.name == "Speaker B")
+        self.assertIn("Custom speaker", speaker.destination.toolTip())
+        self.st["names"].pop("out:1")
+        self.st["hidden"].append(m.CONTROL_ROOM_VIEW)
+        self.w.refresh_control_mixer()
+        self.assertTrue(self.w.control_mixer.isHidden())
+        self.assertTrue(self.w.strips["out:1"].isHidden())
+        self.st["hidden"].remove(m.CONTROL_ROOM_VIEW)
+        self.cr["main_b"] = 2
+        self.w.refresh_control_mixer()
+        self.assertFalse(self.w.strips["out:1"].isHidden())
+        self.assertTrue(self.w.strips["out:2"].isHidden())
+
+    def test_control_selection_cue_menu_and_folded_destination(self):
+        from PySide6.QtCore import QPoint
+        from openface_mixer import app
+        self.cr["main_b"] = 1
+        self.w.refresh_control_mixer()
+        b = next(s for s in self.w.control_strips if s.name == "Speaker B")
+        b.destination.click()
+        self.assertEqual(self.st["selected"], 1)
+        self.assertTrue(b._selected)
+        b.cue.click()
+        self.assertEqual(self.w.cue, 1)
+        self.assertTrue(self.w.strips["out:1"].cue.isChecked())
+        self.w.set_cue(2, True)
+        self.assertFalse(b.cue.isChecked())
+        b.fader.move_to(-8)
+
+        def check_menu(menu):
+            actions = {a.text(): a for a in menu.actions()}
+            self.assertNotIn("Hide channel", actions)
+            actions["Fader to 0 dB"].trigger()
+
+        with mock.patch.object(app, "QMenu", menu_running(check_menu)):
+            self.w._control_menu(b, QPoint())
+        self.assertEqual(self.st["out"][0]["gain"], 0.0)
+        self.w.row_out.set_folded(True)
+        self.w.refresh_control_mixer()
+        self.assertTrue(b.destination.isHidden())
+        self.w.row_out.set_folded(False)
+        self.assertFalse(b.destination.isHidden())
+        self.w.set_cue(2, False)
+
+    def test_control_mixer_stays_at_the_right_while_outputs_scroll(self):
+        self.settle()
+        row = self.w.row_out
+        self.assertEqual(self.w.control_mixer.geometry().right(), row.width() - 1)
+        before = self.w.control_mixer.geometry()
+        bar = row.scroll.horizontalScrollBar()
+        bar.setValue(bar.maximum())
+        self.settle()
+        self.assertEqual(self.w.control_mixer.geometry(), before)
+
+    def test_control_room_hides_when_no_outputs_are_assigned(self):
+        old_room = dict(self.cr)
+
+        def restore():
+            self.cr.update(old_room)
+            self.w.refresh_control_mixer()
+
+        self.addCleanup(restore)
+        self.cr.update(main=control_room.NO_PAIR, main_b=control_room.NO_PAIR, phones=[])
+        self.w.refresh_control_mixer()
+        before = m.extract_mix(self.st)
+        self.assertTrue(self.w.control_mixer.isHidden())
+        self.assertTrue(self.w.control_heading.isHidden())
+        self.assertEqual(m.extract_mix(self.st), before)
+
+    def test_multiple_phones_have_separate_strips(self):
+        self.menu("phones")["AD1 3/4"].trigger()
+        phones = [s for s in self.w.control_strips if s.name.startswith("Phones")]
+        self.assertEqual([(s.name, s.pair) for s in phones], [("Phones 1", 16), ("Phones 2", 1)])
+        phones[1].fader.move_to(-4)
+        self.assertAlmostEqual(self.st["out"][1]["gain"], -4)
+        self.assertAlmostEqual(self.w.strips["out:1"].fader.db(), -4)
+        self.addCleanup(self.st["out"][1].update, gain=0.0)
+
+    def test_unavailable_assignments_are_not_shown_as_none(self):
+        pairs = [(label, pair) for label, pair in self.panel.pairs if pair not in (0, 16)]
+        self.panel.set_channels(pairs, [], [])
+        self.addCleanup(self.w.refresh_control_channels)
+        self.assertEqual(self.panel.combos["main"].currentData(), 0)
+        self.assertIn("unavailable", self.panel.combos["main"].currentText())
+        self.assertIn("unavailable", self.panel.choices["phones"].currentText())
+        self.assertNotEqual(self.panel.choices["phones"].currentText(), "None")
+
+    def test_control_meters_reuse_output_peaks(self):
+        count = m.N_PAIRS * 2
+        out = [0.0] * count
+        out[0:2] = [0.6, 0.4]
+        src = [0.0] * m.N_SRC
+        with mock.patch.object(self.w.engine, "read_peaks",
+                               return_value=(src, out, src, out, src, out)) as read:
+            self.w.update_meters()
+        read.assert_called_once()
+        main = next(s for s in self.w.control_strips if s.name == "Main Out")
+        self.assertEqual(main.meter.levels, self.w.strips["out:0"].meter.levels)
 
     def test_dim_and_talkback_dim_amounts(self):
         pushed = []
@@ -130,19 +428,26 @@ class ControlRoomTest(WindowCase):
 
     def test_the_wheel_scrolls_the_settings_over_an_amount(self):
         spin = self.panel.amounts["dim_db"]
-        scroll = self.w.sidebar.findChild(QScrollArea)
-        scroll.ensureWidgetVisible(spin)
+        window = self.w.settings_window
+        self.w.settings_btn.setChecked(True)
+        size = window.size()
+        self.addCleanup(window.resize, size)
+        window.resize(size.width(), window.minimumHeight())     # too short for the page
+        self.w.settings.reveal(spin)
+        self.settle()
+        scroll = self.w.settings.pages["control"]
+        scroll.verticalScrollBar().setValue(0)
         at = scroll.verticalScrollBar().value()
         self.wheel(spin, 0, -120)
         self.assertEqual((spin.value(), self.cr["dim_db"]), (-20.0, -20.0))
         self.assertGreater(scroll.verticalScrollBar().value(), at)
         scroll.ensureWidgetVisible(spin)
-        self.w.activateWindow()         # offscreen, an earlier test's menu may have taken it
+        self.w.settings_window.activateWindow()  # offscreen, an earlier test's menu may have taken it
         self.settle()
-        QTest.mouseClick(spin, Qt.LeftButton)               # clicked first: now it is meant
+        QTest.mouseClick(spin, Qt.LeftButton)               # even clicked, the wheel never sets it
         self.assertTrue(spin.hasFocus())
         self.wheel(spin, 0, 120)
-        self.assertEqual(self.cr["dim_db"], -19.0)
+        self.assertEqual((spin.value(), self.cr["dim_db"]), (-20.0, -20.0))
 
     def test_recall_sets_main_out_and_its_group_follows(self):
         self.panel.amounts["recall_db"].setValue(-12.5)
@@ -406,6 +711,55 @@ class ControlRoomTest(WindowCase):
             w.arc_key(1, True)
             recall.assert_called_with(3)
         self.st["active_slot"] = None
+
+
+class ControlRoomEffectsTest(WindowCase):
+    device = "ufxfw"
+
+    def test_desktop_playback_strip_tracks_ufx_source(self):
+        self.addCleanup(self.set_desktop_pairs)
+        ch = self.w.st["desktop_endpoints"][0]["pairs"][0]
+        strip = next(s for s in self.w.control_playback_strips if s.channels[0] == ch)
+        self.assertEqual(strip.name, self.w.st["desktop_endpoints"][0]["name"])
+        self.assertEqual(strip.channels, [ch, ch + 1])
+
+    def test_speaker_b_uses_physical_output_settings_and_effects(self):
+        cr = control_room.control_room(self.w.st)
+        cr.update(main=0, main_b=1)
+        self.w.refresh_control_mixer()
+        speaker = next(s for s in self.w.control_strips if s.name == "Speaker B")
+        physical = self.w.strips["out:1"]
+        self.assertTrue(physical.isHidden())
+        with mock.patch.object(self.w, "channel_settings") as settings:
+            speaker.settings_btn.click()
+            self.assertIs(settings.call_args.args[0], physical)
+        speaker.eq_btn.click()
+        self.settle()
+        panel = self.w.fx_panels[("eq", "out:1")]
+        self.assertEqual(panel.channels, [2, 3])
+        panel.switches["eq"].setChecked(True)
+        self.assertTrue(speaker.eq_btn.property("on"))
+        self.assertFalse(next(s for s in self.w.control_strips
+                              if s.name == "Main Out").eq_btn.property("on"))
+        panel.close()
+        self.settle()
+
+
+class ControlRoomHdspeTest(WindowCase):
+    device = "aio"
+
+    def test_limit_warning_follows_assigned_output(self):
+        cr = control_room.control_room(self.w.st)
+        cr.update(main=0, main_b=1)
+        self.w._limited = {(2, 0)}
+        self.w.refresh_control_mixer()
+        speaker = next(s for s in self.w.control_strips if s.name == "Speaker B")
+        main = next(s for s in self.w.control_strips if s.name == "Main Out")
+        self.assertIn("+6 dB", speaker.value.toolTip())
+        self.assertNotIn("held at +6 dB", main.value.toolTip())
+        self.w._limited = set()
+        self.w.show_limited()
+        self.assertNotIn("held at +6 dB", speaker.value.toolTip())
 
 
 if __name__ == "__main__":

@@ -91,9 +91,21 @@ if ! cmp -s packaging/70-rme-fireface.rules "$RULE"; then
     fi
 fi
 
-# --- engine services. The GUI enables a device's engine once it has seen the interface. Here
-# the Digiface's is also enabled when one is connected, and every engine that runs or is
-# enabled is restarted so the upgrade takes effect.
+# --- engine services. The GUI enables a device's engine once it has seen the interface, so the
+# mix is restored at every login. Here the Digiface's is also enabled when one is connected, so
+# is the engine of every interface with Desktop Audio devices, and every engine that runs or
+# is enabled is restarted so the upgrade takes effect.
+login_units=$(PYTHONPATH="$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+from openface_mixer import sinks
+from openface_mixer.config import load_state, state_file
+from openface_mixer.devices import DEVICES
+for dev in DEVICES.values():
+    if state_file(dev).exists():
+        state, _ = load_state(dev)
+        if (sinks.active_playback_pairs(state["desktop_endpoints"]) or
+                sinks.active_capture_ports(state["desktop_endpoints"])):
+            print(dev.service)
+' || true)
 digiface_connected() {      # a Digiface USB on its standard firmware (engine/digiface_usb.c)
     local vendor
     for vendor in /sys/bus/usb/devices/*/idVendor; do
@@ -129,7 +141,11 @@ systemctl --user daemon-reload
 for unit in $(printf '%s\n' $units | sort -u); do
     systemctl --user restart "$unit"
 done
+while IFS= read -r unit; do
+    if [ -n "$unit" ]; then
+        systemctl --user enable --now "$unit"
+    fi
+done <<< "$login_units"
 
 echo
 echo "Installed. Launch 'Openface Mixer' from your app menu or run: $PREFIX/bin/openface-mixer"
-echo "Tip: choose 'Openface Mixer Playback' as your output device to route desktop audio through the mixer."
