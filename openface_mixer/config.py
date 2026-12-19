@@ -246,10 +246,12 @@ def save_window(width, height, settings_open):
 def load_update_prefs():
     """(check for updates at startup, the key of the channel updates follow: "releases",
     "latest" or a preview's, see updater.CHANNELS). Saved with save_ui(update_check=...,
-    update_channel=...); a channel that isn't (or is no longer) listed is "releases"."""
-    from .updater import CHANNELS      # updater imports this module
+    update_channel=...); a preview's old key is its new one, and a channel that isn't (or is no
+    longer) listed is "releases"."""
+    from .updater import CHANNELS, RENAMED      # updater imports this module
     ui = load_ui()
     chosen = ui.get("update_channel")
+    chosen = RENAMED.get(chosen, chosen) if isinstance(chosen, str) else chosen
     known = any(chosen == key for key, *_rest in CHANNELS)
     return ui.get("update_check") is not False, chosen if known else "releases"
 

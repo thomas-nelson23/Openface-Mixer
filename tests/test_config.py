@@ -424,10 +424,13 @@ class UiScaleTest(unittest.TestCase):
         config.save_ui(update_check=False, update_channel="latest")
         self.assertEqual(config.load_update_prefs(), (False, "latest"))
         self.assertEqual(config.load_ui_scale(), 1.25)
-        config.save_ui(update_check=True, update_channel="desktop-audio")
-        self.assertEqual(config.load_update_prefs(), (True, "desktop-audio"))
+        config.save_ui(update_check=True, update_channel="dev")
+        self.assertEqual(config.load_update_prefs(), (True, "dev"))
         config.save_ui(update_check=True, update_channel="releases")
         self.assertEqual(config.load_update_prefs(), (True, "releases"))
+        # the Desktop Audio preview from before its branch was renamed to dev
+        config.save_ui(update_channel="desktop-audio")
+        self.assertEqual(config.load_update_prefs(), (True, "dev"))
         # a preview that has since been taken out of the list
         config.save_ui(update_channel="old-preview")
         self.assertEqual(config.load_update_prefs(), (True, "releases"))
