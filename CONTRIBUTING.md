@@ -47,7 +47,7 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   wheel.py              mouse wheel and touchpad steps for faders, knobs and matrix cells (no Qt)
   matrix_view.py        the routing grid
   settings_panel.py     right-hand hardware / engine panel
-  updater.py            the Updates section's work: check and update the checkout it was installed from, to the newest release or the latest main (no Qt)
+  updater.py            the Updates section's work: check and update the checkout it was installed from, to the newest release, the latest main or dev (no Qt)
   theme.py              colours, bundled fonts and the Qt stylesheet
   fonts/                Sora, JetBrains Mono, Michroma (SIL OFL)
 packaging/              .desktop file, systemd user units, udev rules; aur/ has the Arch package recipe
@@ -56,6 +56,25 @@ docs/                   ARCHITECTURE.md (how it fits together), HARDWARE.md (dev
 tests/                  unittest suite for the Qt-free modules, the install scripts, and an offscreen GUI smoke test;
                         test_*.c check what the engine and its backends send, without a device
 ```
+
+## Which branch to target
+
+Open pull requests against **`dev`**, not `main`. New features, reworks and big changes land on
+`dev` first, where testers try them through the app's *Development preview* update channel.
+`main` only takes `dev` once it has settled, and small fixes for something already on `main`.
+If you're not sure, target `dev`; a pull request can be retargeted later.
+
+`dev` used to be called `desktop-audio`. If your clone still has the old name:
+
+```sh
+git fetch origin
+git branch -m desktop-audio dev
+git branch -u origin/dev dev
+git remote prune origin
+```
+
+A fork on GitHub keeps its own branch names; rename yours in the fork's settings, or open
+the pull request from any branch with `dev` as the base.
 
 ## Getting started
 
@@ -89,9 +108,9 @@ installed service running, the GUI attaches to it. To test engine changes, stop 
 
 ## Releases
 
-The app's **Updates** section has two channels. *Releases*, the default, moves an install to
+The app's **Updates** section has three channels. *Releases*, the default, moves an install to
 the newest release tag. *Latest changes* follows `main` and is meant for testers. Until the
-first tag exists, both follow `main`.
+first tag exists, both follow `main`. *Development preview* follows `dev`.
 
 A release is a tag named `vMAJOR.MINOR.PATCH` on a commit of `main`:
 

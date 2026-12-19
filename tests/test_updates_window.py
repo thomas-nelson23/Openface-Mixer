@@ -90,7 +90,7 @@ class UpdatesWindowTest(WindowCase):
         self.assertEqual(p.version_label.text(), VERSION)
         self.assertEqual(p.update_label.text(), p.UPDATE_PROMPT)
         self.assertEqual([p.channel.itemText(i) for i in range(p.channel.count())],
-                         ["Releases", "Latest changes", "Desktop Audio preview"])
+                         ["Releases", "Latest changes", "Development preview"])
         self.assertEqual(p.channel.currentData(), "releases")
         self.assertTrue(p.auto_check.isChecked())
         for control in (p.version_label, p.update_label, p.channel, p.auto_check, p.update_btn):
@@ -211,20 +211,20 @@ class UpdatesWindowTest(WindowCase):
 
     def test_a_preview_switches_branches_and_back(self):
         self.choose_channel(2)
-        self.assertEqual(self.saved()["update_channel"], "desktop-audio")
+        self.assertEqual(self.saved()["update_channel"], "dev")
         self.check.assert_called_once_with(*SOURCE, releases=False, quiet=False,
-                                           branch="desktop-audio")
-        self.assertIn("desktop-audio branch", self.panel.update_label.text())
+                                           branch="dev")
+        self.assertIn("dev branch", self.panel.update_label.text())
         self.assertEqual(self.panel.update_btn.text(), "Switch and restart…")
         self.assertNotEqual(self.gear(), self.plain_gear)
         self.ask.return_value = True
         self.panel.update_btn.click()
         self.wait(lambda: self.restarts)
         self.assertIn("work in progress", self.ask.call_args[0][2])
-        self.update.assert_called_once_with(SOURCE[0], releases=False, branch="desktop-audio")
-        self.assertEqual(self.new_panel().channel.currentData(), "desktop-audio")
+        self.update.assert_called_once_with(SOURCE[0], releases=False, branch="dev")
+        self.assertEqual(self.new_panel().channel.currentData(), "dev")
         # on the preview now, as the restarted app is: its new changes are an ordinary update
-        type(self).on_branch = "desktop-audio"
+        type(self).on_branch = "dev"
         self.panel._show_pending(None, [], None, quiet=True)
         self.check.return_value = (None, ["Recording controls"])
         self.panel.update_btn.click()

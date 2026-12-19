@@ -23,12 +23,15 @@ from .config import CONFIG_DIR
 SOURCE_FILE = Path(__file__).resolve().parent.parent / "install-source"
 BRANCH = "main"
 # What updates can follow: (key saved in ui.json, name in the list, branch, newest release only).
-# A preview branch is listed while it is being tried out, and taken out once it is merged.
+# dev is where contributors' work is tried out before it comes to main.
 CHANNELS = (
     ("releases", "Releases", BRANCH, True),
     ("latest", "Latest changes", BRANCH, False),
-    ("desktop-audio", "Desktop Audio preview", "desktop-audio", False),
+    ("dev", "Development preview", "dev", False),
 )
+# Old names of a preview's key and branch: a choice saved before the rename, and a checkout still
+# on the old branch, follow the new one.
+RENAMED = {"desktop-audio": "dev"}
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 KEEP_BACKUPS = 3             # config backups kept, one is made before every update
 
@@ -191,10 +194,11 @@ def update(src, releases=True, branch=BRANCH):
     """Back up the mixes, move the checkout to what the last check found (_target) and
     reinstall. On its own branch the checkout only fast-forwards and never moves backwards; it
     is reset only when nothing it has would be lost: to another channel's branch (switched to,
-    as was chosen), or to a preview branch that was rebased on GitHub."""
+    as was chosen, or from a preview's old name to its new one), or to a preview branch that
+    was rebased on GitHub."""
     head = branch_of(src)
     branches = sorted({b for _k, _n, b, _r in CHANNELS}, key=lambda b: b != BRANCH)
-    if head not in branches:
+    if head not in branches and RENAMED.get(head) not in branches:
         raise UpdateError(f"{src} is not on the {' or '.join(branches)} branch; "
                           "update it by hand.")
     if _git(src, "status", "--porcelain", "--untracked-files=no"):
