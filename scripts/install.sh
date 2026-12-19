@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install Openface Mixer for the current user, in ~/.local or PREFIX. No root needed unless
-# build/runtime packages are missing (Arch/CachyOS: installed via pacman) or the udev rules are new.
+# build/runtime packages are missing (installed with pacman, apt, dnf or zypper) or the udev
+# rules are new.
 #
 # With DESTDIR set it only stages the files for a package (packaging/aur): the units and udev
 # rules go under PREFIX as well, and nothing on the running system is touched.
@@ -18,15 +19,70 @@ else
     UNIT_DIR="$CONFIG/systemd/user"
 fi
 
-if [ -z "$DESTDIR" ] && command -v pacman >/dev/null; then
+# --- build and runtime packages, from the distribution's package manager. OPENFACE_PKG picks
+# one by hand (pacman, apt, dnf, zypper), or none to skip this and install them yourself.
+detect_pkg() {
+    local pm
+    for pm in pacman apt-get dnf zypper; do
+        if command -v "$pm" >/dev/null; then echo "${pm%-get}"; return; fi
+    done
+    echo none
+}
+PKG="${OPENFACE_PKG:-$(detect_pkg)}"
+pyside_ok() {   # Python 3.10+ with the PySide6 modules the app uses
+    python3 -c 'import sys
+from PySide6 import QtNetwork, QtSvg, QtWidgets
+sys.exit(sys.version_info < (3, 10))' 2>/dev/null
+}
+rpm_has() { rpm -q --whatprovides "$1" &>/dev/null; }
+pip_pyside=
+case "$PKG" in
+    pacman)
+        pkgs=(pyside6 qt6-svg libpipewire libusb alsa-utils libpulse gcc pkgconf make)
+        has() { pacman -Qq "$1" &>/dev/null; }
+        add=(sudo pacman -S --needed) ;;
+    apt)    # Debian 13, Ubuntu 25.04 and newer package PySide6; older releases get it from pip
+        pkgs=(libpipewire-0.3-dev libusb-1.0-0-dev alsa-utils pulseaudio-utils build-essential
+              pkg-config)
+        if apt-cache show python3-pyside6.qtwidgets &>/dev/null; then
+            pkgs+=(python3-pyside6.qtwidgets python3-pyside6.qtnetwork python3-pyside6.qtsvg)
+        elif ! pyside_ok; then
+            pkgs+=(python3-pip libxcb-cursor0)
+            pip_pyside=1
+        fi
+        has() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
+        add=(sudo apt-get install) ;;
+    dnf)
+        pkgs=(python3-pyside6 qt6-qtsvg pipewire-devel libusb1-devel alsa-utils pulseaudio-utils
+              gcc make pkgconf-pkg-config)
+        has() { rpm_has "$1"; }
+        add=(sudo dnf install) ;;
+    zypper) # openSUSE names PySide6 after the Python version: python313-pyside6
+        py=$(python3 -c 'import sys; print("python%d%d" % sys.version_info[:2])' 2>/dev/null ||
+             echo python3)
+        pkgs=("$py-pyside6" pipewire-devel libusb-1_0-devel alsa-utils pulseaudio-utils gcc make
+              pkgconf-pkg-config)
+        has() { rpm_has "$1"; }
+        add=(sudo zypper install) ;;
+    none) pkgs=() ;;
+    *) echo "OPENFACE_PKG must be pacman, apt, dnf, zypper or none" >&2; exit 1 ;;
+esac
+if [ -z "$DESTDIR" ] && ((${#pkgs[@]})); then
     missing=()
-    for pkg in pyside6 libpipewire libusb alsa-utils libpulse gcc pkgconf make; do
-        pacman -Qq "$pkg" &>/dev/null || missing+=("$pkg")
+    for pkg in "${pkgs[@]}"; do
+        has "$pkg" || missing+=("$pkg")
     done
     if ((${#missing[@]})); then
         echo "Installing missing packages: ${missing[*]}"
-        sudo pacman -S --needed "${missing[@]}"
+        "${add[@]}" "${missing[@]}"
     fi
+    if [ -n "$pip_pyside" ]; then
+        echo "This release has no PySide6 package: installing it for your user with pip…"
+        python3 -m pip install --user --break-system-packages PySide6-Essentials
+    fi
+fi
+if [ -z "$DESTDIR" ] && [ "$PKG" = none ] && [ -z "${OPENFACE_PKG:-}" ]; then
+    echo "No pacman, apt, dnf or zypper here: install the packages in docs/INSTALL.md yourself."
 fi
 
 make engine
@@ -72,8 +128,8 @@ RULE=/etc/udev/rules.d/70-rme-digiface.rules
 if ! cmp -s packaging/70-rme-digiface.rules "$RULE"; then
     echo "Installing $RULE so the mixer can talk to the Digiface over USB (needs sudo)…"
     if sudo install -Dm644 packaging/70-rme-digiface.rules "$RULE"; then
-        sudo udevadm control --reload
-        sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39
+        sudo udevadm control --reload || true
+        sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 || true
     else
         echo "  skipped: hardware mixing stays unavailable until the rule is installed"
     fi
@@ -84,8 +140,8 @@ RULE=/etc/udev/rules.d/70-rme-fireface.rules
 if ! cmp -s packaging/70-rme-fireface.rules "$RULE"; then
     echo "Installing $RULE so the mixer can talk to RME FireWire interfaces (needs sudo)…"
     if sudo install -Dm644 packaging/70-rme-fireface.rules "$RULE"; then
-        sudo udevadm control --reload
-        sudo udevadm trigger --subsystem-match=firewire
+        sudo udevadm control --reload || true
+        sudo udevadm trigger --subsystem-match=firewire || true
     else
         echo "  skipped: Fireface mixing stays unavailable until the rule is installed"
     fi

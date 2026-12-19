@@ -1,5 +1,26 @@
 # Installation
 
+## Quick install
+
+On Arch, CachyOS, Debian, Ubuntu, Fedora or openSUSE, run this as yourself (not root):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash
+```
+
+It downloads Openface Mixer to `~/.local/src/Openface-Mixer` (or the checkout an earlier
+install came from), installs any missing packages with your package manager, and runs
+`make install` there. It asks for your password for the packages and, once, for the udev rules
+that let it talk to the interface. Keep that folder: **Updates** in the settings updates from
+it. Run the same line again to update or repair an install. `OPENFACE_DIR=/some/folder`
+before `bash` puts the checkout somewhere else.
+
+On Arch and CachyOS you can install the AUR package instead, which pacman then updates:
+
+```sh
+yay -S openface-mixer-git      # or paru, or any AUR helper
+```
+
 ## Requirements
 
 - Linux 6.12 or newer (Digiface USB support in `snd-usb-audio`), or for the Fireface 802, UFX,
@@ -34,6 +55,22 @@ Ubuntu 24.04 and Debian 12 have no PySide6 packages. There, leave the three `pyt
 packages out and install PySide6 for your user with pip:
 `pip install --user --break-system-packages PySide6-Essentials`.
 
+On Fedora:
+
+```sh
+sudo dnf install python3-pyside6 qt6-qtsvg pipewire-devel libusb1-devel alsa-utils pulseaudio-utils gcc make pkgconf-pkg-config
+```
+
+On openSUSE Tumbleweed (PySide6 is named after the Python version, `python313-pyside6` for
+Python 3.13):
+
+```sh
+sudo zypper install python313-pyside6 pipewire-devel libusb-1_0-devel alsa-utils pulseaudio-utils gcc make pkgconf-pkg-config
+```
+
+`make install` installs these by itself where it finds pacman, apt, dnf or zypper.
+`OPENFACE_PKG=none make install` skips that, for when you install them some other way.
+
 ## Install from source
 
 ```sh
@@ -51,8 +88,8 @@ package upgrade, open each configured device in the app once to enable its servi
 Remove it with `make uninstall` (with the same `PREFIX=` if you gave one). The udev rules belong
 to root, so it prints the one command that removes them. Mixes and presets stay.
 
-On Arch, [packaging/aur](../packaging/aur) has a recipe for a system package
-(`openface-mixer-git`). A packaged copy is updated by the package manager, not by the
+On Arch, the AUR package `openface-mixer-git` is built from the recipe in
+[packaging/aur](../packaging/aur). A packaged copy is updated by the package manager, not by the
 **Updates** section.
 
 ## Updates
