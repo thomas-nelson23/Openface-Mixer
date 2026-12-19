@@ -52,8 +52,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 - ARC USB: map any key to any action. **Keys…** in the Control Room box opens a window that shows the ARC, its keys with what they do and the fader the wheel turns. Click a key or press it on the ARC, then pick its action. New actions: Mute Main Out, Recall level, mute and solo groups, Clear solo, next/previous preset and submix, layouts, Trim, Show the window, Nothing.
 - ARC USB: a key can point the volume wheel at any fader (an input, a playback channel or an output). The key is lit while the wheel is on it; press it again for Main Out.
-- *Update to: Desktop Audio preview* follows the `desktop-audio` branch; choose *Releases* or
-  *Latest changes* to return to the main branch.
+- *Update to: Development preview* follows the `dev` branch, where new work is tried out
+  before it comes to `main`; choose *Releases* or *Latest changes* to return to the main
+  branch. Copies that followed the *Desktop Audio preview* (the `desktop-audio` branch, now
+  renamed `dev`) move over to it at their next update.
 - **Desktop Audio:** select **None** or multiple hardware output pairs to create named ports on
   one virtual Openface playback device in PipeWire. Port paths start with `ofm:`; the device is
   linked to the selected RME playback channels and does not claim default-output priority.

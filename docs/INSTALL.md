@@ -68,9 +68,9 @@ only when you press **Check for updates**.
   copy that is already past the newest release stays as it is until the next one. Until the
   first release is tagged, this follows `main`.
 - **Latest changes**: every change as soon as it is merged into `main`. For testers.
-- **Desktop Audio preview**: the `desktop-audio` branch, where the new Desktop Audio routing
-  and recording controls are being worked on before they come to `main`. Work in progress:
-  things may change or break.
+- **Development preview**: the `dev` branch, where contributors' work is tried out before it
+  comes to `main`. Work in progress: things may change or break. (It was called *Desktop Audio
+  preview*, on the `desktop-audio` branch; a copy that followed it moves to `dev` by itself.)
 
 **Update and restart** backs up `~/.config/openface-mixer` (the newest three backups are
 kept), fast-forwards the checkout you installed from, reinstalls and restarts. Choosing a
