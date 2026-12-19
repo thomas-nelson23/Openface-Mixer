@@ -5,6 +5,15 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Desktop audio works right after an update,** before the app is opened: the engine now
+  reads an older sinks.conf's playback sinks as stereo Desktop Audio devices under the same
+  names, and says so in its log, instead of making no desktop devices at all (#82).
+- **Channel names have more room.** Strips are a little wider, and a name that still doesn't
+  fit is set one size smaller before it is shortened, so names like *AN 11/12* and
+  *ADAT 13/14* show whole beside the settings button.
+- The README and docs/HARDWARE.md say the ARC USB goes into the computer: an ARC on an
+  interface's own remote port (UFX+) is read by the unit and never reaches the computer.
+
 - **Upgrading keeps your desktop audio.** A mix from 0.4.0 comes over with its playback sink,
   any further sinks and its sources as Desktop Audio devices under the same names, and the
   outputs keep the names your desktop knows them by, so the chosen output device stays chosen.

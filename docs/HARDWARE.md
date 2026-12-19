@@ -738,6 +738,12 @@ The ARC USB (`2a39:0101`, "RME ARC") is a class-compliant USB MIDI device. `snd-
 makes it an ALSA card named `ARC` with one rawmidi port, `/dev/snd/midiC<card>D0`, which members
 of the `audio` group can open. Openface Mixer reads it directly (`openface_mixer/arc.py`).
 
+Plug the ARC into the **computer**. Interfaces with their own remote port (the UFX+ rear
+"Remote" port, for example) read an ARC there themselves for stand-alone and Class Compliant use
+and don't pass anything on: no ARC appears on the computer, the wheel changes the unit's volume
+directly and the keys do nothing. Reported on a UFX+ in Class Compliant mode, where a capture of
+all four of its MIDI ports while using the ARC showed only mixer SysEx (#82).
+
 RME doesn't publish its MIDI messages. Captured from a unit in its default (note) mode:
 
 | Control | Message |
