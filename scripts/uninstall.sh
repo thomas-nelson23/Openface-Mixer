@@ -13,6 +13,7 @@ done
 # engines started without systemd (process names are cut to 15 characters)
 pkill -u "$(id -u)" -x openface-mixer- 2>/dev/null
 rm -f "$PREFIX/bin/openface-mixer" "$PREFIX/bin/openface-mixer-engine" \
+      "$PREFIX/bin/openface-mixer-recorder" \
       "$PREFIX/share/applications/openface-mixer.desktop" \
       "$PREFIX/share/icons/hicolor/scalable/apps/openface-mixer.svg" \
       "$UNIT_DIR/openface-mixer-engine.service" "$UNIT_DIR/openface-mixer-engine@.service" \

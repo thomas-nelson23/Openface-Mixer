@@ -33,6 +33,7 @@ SHORTCUTS = (
     ("Window", (
         ("Ctrl+,", "Show or hide settings"),
         ("Ctrl+1, Ctrl+2", "Mixer, Matrix"),
+        ("Ctrl+R", "Start or stop recording"),
         ("Tab, Shift+Tab", "Next, previous control"),
         ("Esc", "Cancel Store or typing"),
         ("Ctrl+Q", "Quit"),

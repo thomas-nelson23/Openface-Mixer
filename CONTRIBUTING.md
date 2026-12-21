@@ -15,6 +15,7 @@ engine/                 C engine that drives the interface's DSP mixer. Builds t
   fireface_usb.c        Fireface 802, UCX II and UFX models over USB (Class Compliant): SysEx through the ALSA sequencer
   hdspe.c               HDSPe RayDAT/AIO/AIO Pro/AES backend: snd-hdspm/snd-hdspe Mixer control and meters
   shm_layout.h          shared-memory contract between engine and GUI. Keep in sync with engine.py
+  openface-mixer-recorder.c  the recorder, a program of its own: armed channels from PipeWire to WAV files
 openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`)
   app.py                MainWindow: builds the UI and wires model ⇄ widgets ⇄ engine
   model.py              mixer state, fader taper, gain-matrix maths, fader groups (no Qt!)
@@ -47,6 +48,8 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   wheel.py              mouse wheel and touchpad steps for faders, knobs and matrix cells (no Qt)
   matrix_view.py        the routing grid
   settings_panel.py     right-hand hardware / engine panel
+  recorder.py           the recorder's logic: armed strips, a take's tracks, files and folder (no Qt)
+  record_controls.py    Record, the running time and the recordings folder in the top bar; runs the recorder
   updater.py            the Updates section's work: check and update the checkout it was installed from, to the newest release, the latest main or dev (no Qt)
   theme.py              colours, bundled fonts and the Qt stylesheet
   fonts/                Sora, JetBrains Mono, Michroma (SIL OFL)

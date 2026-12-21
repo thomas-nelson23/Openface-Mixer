@@ -562,7 +562,7 @@ class Strip(QFrame):
 
     def __init__(self, key, title, channels, kind, show_pan=True, show_stereo=False,
                  show_solo=False, show_settings=False, standard=None, color=None, icon=None,
-                 show_fx=False, show_cue=False, parent=None, name_badge=None):
+                 show_fx=False, show_cue=False, parent=None, name_badge=None, show_rec=False):
         super().__init__(parent)
         self.key = key
         self.name = title                    # shown name (custom or standard), unshortened
@@ -640,6 +640,9 @@ class Strip(QFrame):
         lay.addLayout(btns)
         btns.addStretch()
         w = 17 if show_solo else 26   # three buttons have to fit the strip width
+        if show_solo + show_cue + show_stereo + show_rec > 2:
+            w = 13                    # and four: S, M, ST and R
+            btns.setSpacing(px(1))
         self.solo = small_button("S", SOLO.name(), "#0b0f1c", width=w,
                                  tip="Solo in the current submix (solo-in-place)")
         btns.addWidget(self.solo)
@@ -657,6 +660,14 @@ class Strip(QFrame):
                                    width=w)
         btns.addWidget(self.stereo)
         self.stereo.setVisible(show_stereo)
+        # record arm: the recorder writes this channel to a file of its own
+        self.rec = small_button("R", RED.name(), "#ffffff", width=w,
+                                tip="Record this channel: the Record button writes every armed "
+                                    "channel to its own file")
+        self.rec.setStyleSheet(self.rec.styleSheet()
+                               + "QToolButton:checked:disabled{color:#ffffff}")
+        btns.addWidget(self.rec)
+        self.rec.setVisible(show_rec)
         btns.addStretch()
 
         # TotalMix FX: EQ and D open the strip's effect panels and light while an effect is on

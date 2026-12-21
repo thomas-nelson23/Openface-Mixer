@@ -208,6 +208,40 @@ runs at.
 | Effects (802, original UFX, UCX II) | **EQ** / **D** on a strip open or close floating windows; **Reset** restores defaults and switches off that window's effects. **FX** or Ctrl+E opens Reverb and Echo. Knobs: drag or scroll (Shift = fine), double-click for the default, right-click or Enter to type a value. Esc or Ctrl+W closes a panel |
 | Show or hide settings | Ctrl+, (or the gear). Settings open in a separate window without reducing the mixer, follow it when moved, and return beside it when reopened. The mixer reopens at its last size, with settings open or closed as you left them |
 
+### Recording
+
+Openface records straight to files, without a DAW: one WAV file per channel.
+
+![The recorder: R buttons on the strips, and the folder, counter and Record in the top bar](docs/screenshots/recording.png)
+
+1. Click **Rec** in the top bar. The recorder appears: an **R** button on every input and
+   playback strip, and the recordings folder, a counter and **Record** in the top bar. Click
+   **Rec** again to put it all away; what you armed is remembered.
+2. Arm the channels to record with their **R** buttons. **Arm all** at the end of the Hardware
+   Inputs title arms every input shown, and a second click disarms them; the Playback row has
+   its own.
+3. Click **Record** (Ctrl+R). The counter shows the running time and the size on disk.
+   Click **Stop** (Ctrl+R) to end the take.
+
+- **Files:** every take gets a folder of its own, named after the date and time
+  (`2026-12-21 14-05`), inside the recordings folder. Each armed strip is one file named after
+  the strip (`Kick.wav`): mono for a mono strip, stereo for a linked pair. 24 bit, at the
+  interface's sample rate. Nothing is ever overwritten.
+- **Folder:** the folder button in the top bar shows where takes go, `~/Music/Openface` to
+  begin with. Click it to choose another folder, open it, or open the last take.
+- **What is recorded:** inputs are recorded as they arrive at the interface, before the mixer:
+  faders, mutes, pans and solo don't change the files. Playback channels are recorded as your
+  programs play them. The mix outputs can't be recorded, because the interface mixes them
+  itself and doesn't send them back to the computer.
+- A take stops by itself, with complete files, when the disk is nearly full, the sample rate
+  changes, the interface is unplugged, or a file reaches the 4 GB a WAV file can hold (about
+  8 hours mono or 4 hours stereo at 48 kHz). Closing the window to the tray keeps recording;
+  quitting ends the take. Recording runs in a program of its own
+  (`openface-mixer-recorder`), so a slow disk can't disturb the mixer.
+- Recording needs PipeWire to show the channels. If a take says a channel has no port, switch
+  the interface to its **Pro Audio** profile (*Record all inputs* on the Interface tab for the
+  Digiface, or your sound settings).
+
 ### Keyboard shortcuts
 
 The same list is in the app: **Keyboard shortcuts** at the bottom of the settings, then
@@ -217,6 +251,7 @@ The same list is in the app: **Keyboard shortcuts** at the bottom of the setting
 | --- | --- | --- |
 | Window | Ctrl+, | Show or hide settings |
 | Window | Ctrl+1, Ctrl+2 | Mixer, Matrix |
+| Window | Ctrl+R | Start or stop recording |
 | Window | Tab, Shift+Tab | Next, previous control |
 | Window | Esc | Cancel Store or typing |
 | Window | Ctrl+Q | Quit |
@@ -421,6 +456,8 @@ protocols, channel mappings, and meters.
 | `~/.config/openface-mixer/raydat/`, `aio/`, `aiopro/`, `aes/` | The same for the HDSPe cards |
 | `~/.config/openface-mixer/device` | The device the GUI opened last |
 | `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys and the Tray icon setting, shared by all devices |
+| `~/.config/openface-mixer/audio-nodes` | The interface's PipeWire devices as the engine found them, for the recorder (one per interface, beside its `state.json`) |
+| `~/Music/Openface/` | Recordings, a dated folder per take (the folder can be changed from the top bar) |
 | `~/.cache/openface-mixer/engine-<device>.log` | Engine log (only when started without systemd) |
 
 ## Development

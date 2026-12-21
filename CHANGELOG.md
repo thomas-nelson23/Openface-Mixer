@@ -5,6 +5,14 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Recording:** record straight from Openface, without a DAW. **Rec** in the top bar shows the
+  recorder: an **R** button on every input and playback strip to arm it, **Arm all** for each
+  row, and the recordings folder, running time and **Record** (Ctrl+R) in the top bar. Every
+  take gets a dated folder of its own inside the recordings folder (`~/Music/Openface` unless
+  you choose another), with one 24-bit WAV file per armed strip, named after the strip: mono
+  for a mono strip, stereo for a linked pair. Inputs are recorded before the mixer, playback
+  channels as programs play them. See [Recording](README.md#recording). (#77)
+
 - **Upgrading keeps your desktop audio.** A mix from 0.4.0 comes over with its playback sink,
   any further sinks and its sources as Desktop Audio devices under the same names, and the
   outputs keep the names your desktop knows them by, so the chosen output device stays chosen.
@@ -169,6 +177,14 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 These changes were made and tested without the interface attached, and they ship so that
 people who have one can try them. Please try the points for your interface and
 [open an issue](https://github.com/thomas-nelson23/Openface-Mixer/issues) with what you find.
+
+**Every interface**
+
+- Recording was built without an interface attached. Please record a take with a few inputs and
+  a playback channel armed and check that each file holds its own channel, that the time keeps
+  counting without "left out" in the message at the end, and that unplugging the interface mid-
+  take ends it with files that open. On the RayDAT and the AIO, whose driver orders its channels
+  differently from the mixer, please check AES and S/PDIF as well as ADAT.
 
 **Fireface 802**
 
