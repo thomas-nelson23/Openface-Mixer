@@ -537,7 +537,7 @@ class CompactStripScaleTest(unittest.TestCase):
                     strip.resize(strip.width(), theme.px(400))
                     strip.show()
                     app.processEvents()
-                    self.assertLessEqual(strip.width(), round((theme.px(62) + theme.px(36)) * 0.82))
+                    self.assertLessEqual(strip.width(), theme.px(Strip.FX_WIDTH))
                     widgets = [strip.fader, strip.meter, strip.fx_fader, strip.fx_enable,
                                strip.mute, strip.eq_btn, strip.dyn_btn]
                     widgets += [strip.solo, strip.stereo, strip.destination] if kind != "out" \
@@ -573,7 +573,7 @@ class CompactStripScaleTest(unittest.TestCase):
         strip = Strip("in:0", "AN 1", [0], "in")
         strip.show()
         app.processEvents()
-        self.assertEqual(strip.width(), px(62))
+        self.assertEqual(strip.width(), px(Strip.WIDTH))
         strip.close()
         strip.deleteLater()
 
@@ -589,13 +589,12 @@ class UFXEffectsMixin:
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtTest import QTest
         from openface_mixer.theme import px
-        from openface_mixer.widgets import LevelEdit
+        from openface_mixer.widgets import LevelEdit, Strip
 
         output = next(s for s in self.w.row_out.strips if not s.isHidden())
         for strip in (self.w.strips["in:0"], self.w.strips["play:0"], output):
             key = strip.key
-            self.assertGreaterEqual(strip.width(), round((px(62) + px(36)) * 0.79))
-            self.assertLessEqual(strip.width(), round((px(62) + px(36)) * 0.81))
+            self.assertEqual(strip.width(), px(Strip.FX_WIDTH))
             for widget in (strip.title, strip.fader, strip.meter, strip.fx_fader,
                            strip.fx_enable, strip.mute):
                 top_left = widget.mapTo(strip, QPoint())

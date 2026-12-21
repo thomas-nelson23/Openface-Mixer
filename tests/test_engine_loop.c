@@ -671,11 +671,17 @@ static void check_nodes_parse(void)
 	check("first named port", strcmp(cfg[0].channel_names[0], "Main/audio_in 1"), 0);
 	check("last named port", strcmp(cfg[0].channel_names[3], "Phones/audio_in 2"), 0);
 	check("aggregate sink name", strcmp(cfg[0].name, "ofm"), 0);
-	check("linked sink", cfg[1].source, 0);
-	check("linked sinks by default", cfg[1].link, 1);
+	check("old linked sink", cfg[1].source, 0);
+	check("old linked sink becomes a desktop device", cfg[1].aggregate, 1);
+	check("that device plays", cfg[1].playback_enabled, 1);
+	check("as a stereo device", cfg[1].layout, DESKTOP_STEREO);
+	check("with two ports", cfg[1].n_channels, 2);
 	check("its name", strcmp(cfg[1].name, "openface_mixer_play_3_4"), 0);
-	check("left at 2x", cfg[1].chan[1][0], 2);
-	check("not at 4x", cfg[1].chan[2][0], -1);
+	check("its description", strcmp(cfg[1].desc, "Openface Music"), 0);
+	check("its first port", strcmp(cfg[1].channel_names[0], "Openface Music Pair 1/audio_in 1"), 0);
+	check("left at 1x", cfg[1].desktop_chan[0][0], 2);
+	check("right at 2x", cfg[1].desktop_chan[1][1], 3);
+	check("not at 4x", cfg[1].desktop_chan[2][0], -1);
 	check("source", cfg[2].source, 1);
 	check("sources are linked", cfg[2].link, 1);
 	check("mono", cfg[2].chan[0][1], -1);
@@ -687,6 +693,12 @@ static void check_nodes_parse(void)
 	check("second channelized monitor port",
 	      strcmp(cfg[0].channel_names[1], "B 6/audio_in 2"), 0);
 	check("utf-8 names", parse("sink a 0 1 0 1 0 1 Openface Müsik\n", cfg, 4), 1);
+	check("an old main sinks.conf",
+	      parse("sink openface_mixer_playback_ufxplus 0 1 0 1 0 1 "
+		    "Openface Mixer Playback (Fireface UFX+)\n", cfg, 4), 1);
+	check("still makes the desktop sink", cfg[0].aggregate && cfg[0].playback_enabled, 1);
+	check("under its old node name",
+	      strcmp(cfg[0].name, "openface_mixer_playback_ufxplus"), 0);
 	check("two separately named 5.1 and Cube devices",
 	      parse("sink-device ofm_sink_studio 5.1 "
 		    "0 1 0 1 0 1 2 3 2 3 2 3 4 5 4 5 4 5 Studio A\n"
@@ -1372,10 +1384,10 @@ static void check_args(void)
 	check("a second sink is no default", strstr(args, "priority") == NULL, 1);
 	check("legacy playback sink identifies its mixer",
 	      strstr(args, "node.description = \"ufx3: Music\"") != NULL, 1);
-	check("named", strstr(args, "node.name = \"openface_mixer_play_3_4.out\"") != NULL, 1);
-	nodes[0].cfg.source = true;
-	node_args(&d, &nodes[2], args, sizeof(args));
-	check("the first sink is", strstr(args, "priority.session = 100") != NULL, 1);
+	check("an old linked sink keeps its node name as a desktop device",
+	      strstr(args, "node.name = \"openface_mixer_play_3_4\" media.class = Audio/Sink") !=
+	      NULL, 1);
+	check("with stereo ports", strstr(args, "audio.position = [ FL FR ]") != NULL, 1);
 }
 
 static void check_engine_defaults(void)

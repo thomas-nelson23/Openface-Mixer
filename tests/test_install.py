@@ -11,6 +11,7 @@ import glob
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,7 +36,9 @@ esac
 """
 STUBS = {"systemctl": SYSTEMCTL,
          "pkill": '#!/bin/sh\necho "pkill $*" >> "$STUB/log"\n',
-         "sudo": '#!/bin/sh\necho "sudo $*" >> "$STUB/log"\nexit 1\n',
+         # sudo installs packages and refuses the rest (the udev rules), as when declined
+         "sudo": '#!/bin/sh\necho "sudo $*" >> "$STUB/log"\n'
+                 'case "$1" in pacman|apt-get|dnf|zypper) exit 0 ;; esac\nexit 1\n',
          "pacman": "#!/bin/sh\nexit 0\n",
          "id": f"#!/bin/sh\necho {NOBODY}\n",
          "gtk-update-icon-cache": "#!/bin/sh\nexit 0\n"}       # would add a cache file
@@ -45,7 +48,7 @@ def digiface_connected():
     return any(pid in DIGIFACE_USB_PIDS for pid, _ in usb_devices(RME_USB_VENDOR))
 
 
-class InstallTest(unittest.TestCase):
+class ScriptTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if subprocess.run(["make", "engine"], cwd=REPO, capture_output=True).returncode:
@@ -77,6 +80,8 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         return r.stdout, log.read_text().splitlines()
 
+
+class InstallTest(ScriptTest):
     def files(self, root):
         return sorted(str(p.relative_to(root)) for p in root.rglob("*")
                       if not p.is_dir() and "openface_mixer" not in p.parts)
@@ -241,6 +246,77 @@ class InstallTest(unittest.TestCase):
         _, calls = self.run_script("install.sh")
         for unit in (DIGIFACE, FF802):
             self.assertIn(f"systemctl --user enable --now {unit}", calls)
+
+    def missing_packages(self, pkg, **stubs):
+        """The package-install call install.sh makes with OPENFACE_PKG=pkg, nothing installed."""
+        for name, text in stubs.items():
+            (self.stub / name).write_text(text)
+            (self.stub / name).chmod(0o755)
+        _, calls = self.run_script("install.sh", OPENFACE_PKG=pkg)
+        return [c.split() for c in calls if c.split()[:2] == ["sudo", self.MANAGER[pkg]]]
+
+    MANAGER = {"apt": "apt-get", "dnf": "dnf", "zypper": "zypper"}
+
+    def test_missing_packages_on_debian_and_ubuntu(self):
+        nothing = "#!/bin/sh\nexit 1\n"
+        calls = self.missing_packages("apt", **{"dpkg-query": nothing,
+                                                "apt-cache": "#!/bin/sh\nexit 0\n"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:3], ["sudo", "apt-get", "install"])
+        for pkg in ("python3-pyside6.qtwidgets", "python3-pyside6.qtsvg",
+                    "libpipewire-0.3-dev", "libusb-1.0-0-dev", "pulseaudio-utils"):
+            self.assertIn(pkg, calls[0])
+
+    def test_missing_packages_on_fedora_and_opensuse(self):
+        nothing = "#!/bin/sh\nexit 1\n"
+        dnf = self.missing_packages("dnf", rpm=nothing)
+        self.assertEqual(dnf[0][:3], ["sudo", "dnf", "install"])
+        for pkg in ("python3-pyside6", "pipewire-devel", "libusb1-devel", "pkgconf-pkg-config"):
+            self.assertIn(pkg, dnf[0])
+        zypper = self.missing_packages("zypper", rpm=nothing)
+        self.assertEqual(zypper[0][:3], ["sudo", "zypper", "install"])
+        self.assertIn("python%d%d-pyside6" % sys.version_info[:2], zypper[0])
+        self.assertIn("libusb-1_0-devel", zypper[0])
+
+    def test_no_package_manager(self):
+        out, calls = self.run_script("install.sh", OPENFACE_PKG="none")
+        self.assertFalse([c for c in calls if c.split()[:2] in (["sudo", m] for m in
+                          ("pacman", "apt-get", "dnf", "zypper"))])
+
+
+class OneLineInstallTest(ScriptTest):
+    """scripts/get.sh, from a clone of this checkout instead of GitHub."""
+    def setUp(self):
+        super().setUp()
+        if subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"],
+                          capture_output=True).returncode:
+            self.skipTest("not a git checkout")
+        (self.stub / "id").write_text("#!/bin/sh\necho 1000\n")    # not root
+
+    def test_clones_installs_then_updates_the_same_checkout(self):
+        src = self.home / ".local/src/Openface-Mixer"
+        source = self.home / ".local/share/openface-mixer/install-source"
+        out, _ = self.run_script("get.sh", OPENFACE_REPO=str(REPO))
+        self.assertIn(f"Downloading Openface Mixer to {src}", out)
+        self.assertEqual(source.read_text().splitlines()[0], str(src))
+        self.assertTrue((self.home / ".local/bin/openface-mixer").is_file())
+        # run again (from anywhere): the checkout the install came from is updated, not a new one
+        out, _ = self.run_script("get.sh", OPENFACE_REPO=str(REPO))
+        self.assertIn(f"Updating {src}", out)
+        self.assertEqual(source.read_text().splitlines()[0], str(src))
+
+    def test_refuses_a_folder_that_is_not_a_checkout(self):
+        other = self.tmp / "taken"
+        other.mkdir()
+        (other / "notes.txt").write_text("mine")
+        r = subprocess.run(["bash", str(REPO / "scripts/get.sh")], text=True,
+                           env={"HOME": str(self.home), "STUB": str(self.stub),
+                                "PATH": f"{self.stub}:{os.environ['PATH']}",
+                                "OPENFACE_DIR": str(other), "OPENFACE_REPO": str(REPO)},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not an Openface Mixer checkout", r.stdout)
+        self.assertEqual(os.listdir(other), ["notes.txt"])
 
 
 if __name__ == "__main__":
