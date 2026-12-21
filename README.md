@@ -146,8 +146,6 @@ On Arch, CachyOS, Debian, Ubuntu, Fedora or openSUSE:
 curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash
 ```
 
-On Arch and CachyOS, `yay -S openface-mixer-git` installs the AUR package instead.
-
 See [installation and requirements](docs/INSTALL.md) for dependencies, install and uninstall
 commands, and update options.
 

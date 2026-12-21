@@ -15,12 +15,6 @@ that let it talk to the interface. Keep that folder: **Updates** in the settings
 it. Run the same line again to update or repair an install. `OPENFACE_DIR=/some/folder`
 before `bash` puts the checkout somewhere else.
 
-On Arch and CachyOS you can install the AUR package instead, which pacman then updates:
-
-```sh
-yay -S openface-mixer-git      # or paru, or any AUR helper
-```
-
 ## Requirements
 
 - Linux 6.12 or newer (Digiface USB support in `snd-usb-audio`), or for the Fireface 802, UFX,
@@ -88,8 +82,8 @@ package upgrade, open each configured device in the app once to enable its servi
 Remove it with `make uninstall` (with the same `PREFIX=` if you gave one). The udev rules belong
 to root, so it prints the one command that removes them. Mixes and presets stay.
 
-On Arch, the AUR package `openface-mixer-git` is built from the recipe in
-[packaging/aur](../packaging/aur). A packaged copy is updated by the package manager, not by the
+On Arch, [packaging/aur](../packaging/aur) has a recipe for a system package
+(`openface-mixer-git`). A packaged copy is updated by the package manager, not by the
 **Updates** section.
 
 ## Updates

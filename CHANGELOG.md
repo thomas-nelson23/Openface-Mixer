@@ -8,8 +8,7 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - **Install in one line** on Arch, CachyOS, Debian, Ubuntu, Fedora and openSUSE:
   `curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash`.
   `make install` now installs missing packages with apt, dnf and zypper as well as pacman
-  (PySide6 from pip on Ubuntu 24.04 and Debian 12), and Arch gets the AUR package
-  `openface-mixer-git`.
+  (PySide6 from pip on Ubuntu 24.04 and Debian 12).
 - **Upgrading keeps your desktop audio.** A mix from 0.4.0 comes over with its playback sink,
   any further sinks and its sources as Desktop Audio devices under the same names, and the
   outputs keep the names your desktop knows them by, so the chosen output device stays chosen.
