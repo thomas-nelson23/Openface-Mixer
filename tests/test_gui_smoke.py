@@ -145,14 +145,11 @@ def exercise(app, w, check):
           "the layout did not come back")
     w.row_play.fold_btn.click()
     pump(app)
-    for box in (w.settings.rms_box, w.settings.hold_combo, w.settings.over_combo):
+    for box in (w.settings.mode_combo, w.settings.hold_combo, w.settings.over_combo):
         if box is not None:                         # the meter options this device has
-            if box is w.settings.rms_box:
-                box.click()
-                box.click()
-            else:
-                box.activated.emit(0)
-            w.update_meters()
+            for i in (*range(1, box.count()), 0):
+                box.activated.emit(i)
+                w.update_meters()
     w.control.arc_btn.click()                       # the ARC USB keys window
     pump(app)
     dialog = w.control.arc_dialog

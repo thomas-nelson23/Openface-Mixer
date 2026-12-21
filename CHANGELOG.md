@@ -5,6 +5,12 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Choose what the meters show:** *Meters show* on the View tab offers **Peak + RMS** (as
+  before), **Peak**, **RMS** and **True peak**. The bar, the hold line and the number under the
+  meter follow the choice, and the clip lights work in all of them. True peak finds the level
+  between the samples (ITU-R BS.1770), so it can read above 0 dB; it covers inputs and playback.
+  Outputs keep showing the sample peak, because the interface mixes them itself and their audio
+  never reaches the computer. It replaces *Show RMS level*; your setting carries over. (#77)
 - **Recording:** record straight from Openface, without a DAW. **Rec** in the top bar shows the
   recorder: an **R** button on every input and playback strip to arm it, **Arm all** for each
   row, and the recordings folder, running time and **Record** (Ctrl+R) in the top bar. Every

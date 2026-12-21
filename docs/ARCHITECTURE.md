@@ -120,6 +120,19 @@ ends. Nothing it does (a slow or full disk, a crash) can reach the engine or the
   away ends the take cleanly), on a signal, when a link disappears (unplugged, another
   profile), when the rate changes, when less than 64 MB is free, or at the WAV size limit.
 
+### True-peak meter
+
+The interface reports sample peaks and RMS; a true peak needs the audio. With `--meter in:0-33
+--meter play:0-33` instead of tracks, the same program writes no files: its second thread
+oversamples every channel four times (`engine/true_peak.h`) and prints a `levels` line 50 times
+a second. A channel PipeWire doesn't have is reported as `missing` and reads 0.
+
+`true_peak.py` runs it only while the meters are set to *True peak* and the window is shown,
+starts it again (after 3 s, at most every 30 s) when it ends by itself, as after a sample rate
+change, and maps the levels back to channels. The rest of the meter data still comes from the
+engine: a strip without a true peak (every output) shows its sample peak. The OSC remote and
+the dynamics panel always use sample peaks.
+
 ## Shared memory (`engine/shm_layout.h`)
 
 One `struct ofm_shm` per user and device at `/dev/shm/openface-mixer-<uid>` (Digiface) or

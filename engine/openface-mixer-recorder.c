@@ -22,6 +22,17 @@
  * pipewire-gone. It stops on SIGINT or SIGTERM and, with --stdin, when its standard input
  * closes or reads "stop": the GUI going away ends the take cleanly.
  *
+ * The same program is the true-peak meter, which needs the audio itself: the interface reports
+ * sample peaks. It writes no files then:
+ *
+ *   openface-mixer-recorder --capture-node NAME --playback-node NAME
+ *       --meter in:0-33 --meter play:0-33 [--stdin]
+ *
+ *   missing in:33            as above, but the other channels are metered all the same
+ *   started RATE             audio is arriving
+ *   levels L0 L1 ...         50 times a second: every channel's true peak since the last line
+ *                            (linear, 1 = full scale), in the order of the --meter arguments
+ *
  * The audio thread only copies samples into a ring buffer; a writer thread turns them into
  * 24-bit samples and writes them. The WAV headers are brought up to date every second, so
  * a take that is cut off (power, kill -9) still opens, short by at most that second.
@@ -46,10 +57,13 @@
 #include <pipewire/pipewire.h>
 #include <spa/utils/ringbuffer.h>
 
-#define MAX_TRACKS   128
+#include "true_peak.h"
+
 #define MAX_CHANNELS 192
+#define MAX_TRACKS   MAX_CHANNELS
 #define MAX_OBJ      8192
 #define RING_FRAMES  131072u              /* 2.7 s at 48 kHz, 0.68 s at 192 kHz */
+#define METER_FRAMES 16384u              /* when metering: two of PipeWire's longest cycles */
 #define WAV_HEADER   44
 #define WAV_LIMIT    0xFFF00000u          /* data bytes a WAV file can hold, less a margin */
 #define DISK_RESERVE (64ull << 20)        /* stop before the disk is completely full */
@@ -93,6 +107,8 @@ struct rec {
 
 	struct track tracks[MAX_TRACKS];
 	int n_tracks, n_channels;
+	bool meter;                   /* --meter: levels on stdout, no files */
+	int n_links;                  /* channels that are in PipeWire (all of them for a take) */
 	void *ports[MAX_CHANNELS];
 	uint32_t in_port_id[MAX_CHANNELS], out_port_id[MAX_CHANNELS];
 	struct pw_proxy *links[MAX_CHANNELS];
@@ -330,6 +346,57 @@ static void *writer_main(void *data)
 	return NULL;
 }
 
+/* ---------- true-peak meter ---------- */
+
+/* In place of writer_main(): the audio in the ring becomes "levels" lines. */
+static void *meter_main(void *data)
+{
+	struct rec *r = data;
+	const uint32_t channels = (uint32_t)r->n_channels, floats = TP_BLOCK * channels;
+	struct true_peak *state = calloc(channels, sizeof(*state));
+	float *in = malloc(floats * sizeof(float));
+	float levels[MAX_CHANNELS] = { 0 };
+	bool started = false;
+
+	if (state == NULL || in == NULL)
+		request_stop(r, STOP_WRITE);
+	tp_init();
+	while (state && in && !atomic_load(&r->writer_quit)) {
+		uint32_t index;
+		bool got = false;
+		while (spa_ringbuffer_get_read_index(&r->ring, &index) >= (int32_t)floats) {
+			spa_ringbuffer_read_data(&r->ring, r->ring_data, r->ring_size * sizeof(float),
+						 (index & (r->ring_size - 1)) * sizeof(float),
+						 in, floats * sizeof(float));
+			spa_ringbuffer_read_update(&r->ring, (int32_t)(index + floats));
+			for (uint32_t c = 0; c < channels; c++) {
+				float block[TP_BLOCK];
+				for (uint32_t f = 0; f < TP_BLOCK; f++)
+					block[f] = in[f * channels + c];
+				levels[c] = fmaxf(levels[c], tp_block(&state[c], block));
+			}
+			got = true;
+		}
+		if (got && !started) {
+			started = true;
+			printf("started %u\n", atomic_load(&r->rate));
+		}
+		if (got) {
+			printf("levels");
+			for (uint32_t c = 0; c < channels; c++)
+				printf(" %.4g", (double)levels[c]);
+			printf("\n");
+			fflush(stdout);
+			memset(levels, 0, sizeof(levels));
+		}
+		struct timespec ts = { 0, 20 * 1000 * 1000 };
+		nanosleep(&ts, NULL);
+	}
+	free(state);
+	free(in);
+	return NULL;
+}
+
 /* ---------- audio thread ---------- */
 
 static void on_process(void *data, struct spa_io_position *position)
@@ -432,8 +499,8 @@ static struct obj *source_port(struct rec *r, bool playback, int pcm)
 	return port;
 }
 
-/* Looks every channel's two ports up. Returns how many channels are still missing; with
- * `report`, prints them as the "missing" line. */
+/* Looks every channel's two ports up (0 for one that isn't there). Returns how many channels are
+ * still missing; with `report`, prints them as the "missing" line. */
 static int resolve(struct rec *r, bool report)
 {
 	struct obj *self = find_node(r, r->node_name);
@@ -450,6 +517,7 @@ static int resolve(struct rec *r, bool report)
 			struct obj *to = self ? find_port(r, self->id, name, false) : NULL;
 			if (from == NULL || to == NULL) {
 				missing++;
+				r->out_port_id[ch] = r->in_port_id[ch] = 0;
 				if (report && from == NULL)
 					printf(" %s:%d", t->playback ? "play" : "in", t->pcm[c]);
 				continue;
@@ -467,7 +535,11 @@ static int resolve(struct rec *r, bool report)
 
 static void make_links(struct rec *r)
 {
+	r->n_links = 0;
 	for (int ch = 0; ch < r->n_channels; ch++) {
+		if (r->out_port_id[ch] == 0)
+			continue;               /* metering without it */
+		r->n_links++;
 		struct pw_properties *p = pw_properties_new(NULL, NULL);
 		pw_properties_setf(p, PW_KEY_LINK_OUTPUT_PORT, "%u", r->out_port_id[ch]);
 		pw_properties_setf(p, PW_KEY_LINK_INPUT_PORT, "%u", r->in_port_id[ch]);
@@ -482,7 +554,7 @@ static int links_present(struct rec *r)
 {
 	int n = 0;
 	for (int ch = 0; ch < r->n_channels; ch++)
-		for (int i = 0; i < r->n_objs; i++)
+		for (int i = 0; r->out_port_id[ch] && i < r->n_objs; i++)
 			if (r->objs[i].type == 3 && r->objs[i].out_port == r->out_port_id[ch] &&
 			    r->objs[i].in_port == r->in_port_id[ch]) {
 				n++;
@@ -502,20 +574,26 @@ static void on_timer(void *data, uint64_t expirations)
 			make_links(r);
 			r->ticks = 0;
 		} else if (r->ticks >= FIND_TICKS) {
-			resolve(r, true);
+			if (r->meter && resolve(r, true) < r->n_channels) {
+				make_links(r);
+				r->ticks = 0;
+				return;
+			}
+			if (!r->meter)
+				resolve(r, true);
 			request_stop(r, STOP_DEVICE);
 		}
 		return;
 	}
 	int present = links_present(r);
 	if (!atomic_load(&r->capturing) && atomic_load(&r->stop) == STOP_NONE) {
-		if (present == r->n_channels) {
+		if (present == r->n_links) {
 			atomic_store(&r->capturing, true);
 		} else if (r->ticks >= FIND_TICKS) {
 			fprintf(stderr, "openface-mixer-recorder: PipeWire did not make the links\n");
 			request_stop(r, STOP_DEVICE);
 		}
-	} else if (present != r->n_channels) {
+	} else if (present != r->n_links) {
 		atomic_store(&r->capturing, false);
 		request_stop(r, STOP_DEVICE);
 	}
@@ -626,10 +704,33 @@ static bool parse_track(struct rec *r, const char *arg)
 	return true;
 }
 
+/* "in:0-33": channels 0 to 33, a track each. */
+static bool parse_meter(struct rec *r, const char *arg)
+{
+	char kind[8];
+	int first = -1, last = -1, used = 0;
+	if (sscanf(arg, "%7[a-z]:%d-%d%n", kind, &first, &last, &used) != 3 || arg[used] != '\0' ||
+	    (strcmp(kind, "in") != 0 && strcmp(kind, "play") != 0) || first < 0 || last < first ||
+	    last - first >= MAX_CHANNELS - r->n_channels)
+		return false;
+	for (int pcm = first; pcm <= last; pcm++) {
+		struct track *t = &r->tracks[r->n_tracks++];
+		t->playback = strcmp(kind, "play") == 0;
+		t->channels = 1;
+		t->pcm[0] = pcm;
+		t->first = r->n_channels++;
+		t->fd = -1;
+	}
+	r->meter = true;
+	return true;
+}
+
 static int usage(void)
 {
 	fprintf(stderr, "usage: openface-mixer-recorder --capture-node NAME --playback-node NAME "
-		"--dir DIR --track in|play:CH[,CH]:FILE.wav ... [--stdin]\n");
+		"--dir DIR --track in|play:CH[,CH]:FILE.wav ... [--stdin]\n"
+		"       openface-mixer-recorder --capture-node NAME --playback-node NAME "
+		"--meter in|play:FIRST-LAST ... [--stdin]\n");
 	return 64;
 }
 
@@ -656,15 +757,23 @@ int main(int argc, char *argv[])
 				fprintf(stderr, "openface-mixer-recorder: bad track %s\n", argv[i]);
 				return 64;
 			}
+		} else if (strcmp(argv[i], "--meter") == 0) {
+			if (!parse_meter(&r, argv[++i])) {
+				fprintf(stderr, "openface-mixer-recorder: bad meter %s\n", argv[i]);
+				return 64;
+			}
 		} else {
 			return usage();
 		}
 	}
-	if (r.dir == NULL || r.n_tracks == 0 || access(r.dir, W_OK | X_OK) != 0)
+	for (int i = 0; i < r.n_tracks; i++)
+		if (r.meter == (r.tracks[i].file[0] != '\0'))
+			return usage();         /* one or the other */
+	if (r.n_tracks == 0 || (!r.meter && (r.dir == NULL || access(r.dir, W_OK | X_OK) != 0)))
 		return usage();
 
 	r.ring_size = 1;
-	while (r.ring_size < RING_FRAMES * (uint32_t)r.n_channels)
+	while (r.ring_size < (r.meter ? METER_FRAMES : RING_FRAMES) * (uint32_t)r.n_channels)
 		r.ring_size <<= 1;
 	r.ring_data = calloc(r.ring_size, sizeof(float));
 	if (r.ring_data == NULL)
@@ -696,7 +805,7 @@ int main(int argc, char *argv[])
 	snprintf(r.node_name, sizeof(r.node_name), "openface-mixer-recorder-%d", (int)getpid());
 	r.filter = pw_filter_new(r.core, r.node_name, pw_properties_new(
 			PW_KEY_NODE_NAME, r.node_name,
-			PW_KEY_NODE_DESCRIPTION, "Openface Mixer recorder",
+			PW_KEY_NODE_DESCRIPTION, r.meter ? "Openface Mixer true-peak meter" : "Openface Mixer recorder",
 			PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter",
 			PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_AUTOCONNECT, "false",
 			"node.virtual", "true", "wireplumber.is-virtual", "true", NULL));
@@ -716,7 +825,7 @@ int main(int argc, char *argv[])
 	if (pw_filter_connect(r.filter, PW_FILTER_FLAG_RT_PROCESS, NULL, 0) < 0)
 		return 1;
 
-	if (pthread_create(&r.writer, NULL, writer_main, &r) != 0)
+	if (pthread_create(&r.writer, NULL, r.meter ? meter_main : writer_main, &r) != 0)
 		return 1;
 	r.writer_started = true;
 

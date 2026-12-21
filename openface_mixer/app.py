@@ -43,6 +43,7 @@ from .model import (
     trim_sends,
 )
 from .record_controls import RecordControls
+from .true_peak import TruePeak
 from .presets import (
     PresetBank, export_mix, export_workspace, import_mix, import_workspace,
     load_channel_fx_presets, save_channel_fx_presets,
@@ -168,6 +169,8 @@ class MainWindow(QMainWindow):
         self.settings.shown_changed.connect(self.channels_shown)
         self.settings.control_mixer_shown_changed.connect(self.control_mixer_shown)
         self.settings.names_changed.connect(self.set_custom_names)
+        self.true_peak = TruePeak(self.dev, self)
+        self.true_peak.problem.connect(lambda text: self.notify(text, stay=True))
         self.settings.meters_changed.connect(self.apply_meter_prefs)
         self.settings.layout_stored.connect(self.store_layout)
         self.settings.layout_recalled.connect(self.recall_layout)
@@ -503,6 +506,7 @@ class MainWindow(QMainWindow):
         self.settings_window.hide()
         self._shown = False
         self.pace_timers()
+        self.follow_true_peak()
         self.refresh_tray()
 
     def pace_timers(self):
@@ -1004,7 +1008,7 @@ class MainWindow(QMainWindow):
                 s.fader.setToolTip("Desktop recording gain (independent of hardware monitoring)")
                 s.fader.setAccessibleName(f"{s.name} desktop recording gain")
                 s.meter.setToolTip("Hardware input level before recording gain · click to reset peak")
-                s.peak.setToolTip("Hardware input peak before recording gain · click to reset")
+                s.set_peak_tip("Hardware input {} before recording gain · click to reset")
                 s.fader.changed.connect(lambda db, strip=s: self._capture_fader(strip, db))
                 s.clicked.connect(lambda: self.row_in.set_folded(False))
                 s.destination.clicked.connect(lambda _on=False, strip=s: self.open_capture_sources(strip))
@@ -1029,7 +1033,7 @@ class MainWindow(QMainWindow):
                 s.fader.setToolTip("Desktop device volume, shared with desktop sound settings")
                 s.mute.setToolTip("Mute this desktop playback device")
                 s.meter.setToolTip("Highest hardware playback level across this device's channels")
-                s.peak.setToolTip("Highest hardware playback peak · click to reset")
+                s.set_peak_tip("Highest hardware playback {} · click to reset")
                 s.fader.changed.connect(lambda db, strip=s: self._control_playback_fader(strip, db))
                 s.mute.toggled.connect(lambda on, strip=s: self._control_playback_mute(strip, on))
                 s.clicked.connect(lambda: self.row_play.set_folded(False))
@@ -2976,6 +2980,7 @@ class MainWindow(QMainWindow):
         self._engine_up = s is not None
         self.engine_status, self.hw_text = s, hw_words(self.dev, s["hw"])[0] if s else ""
         self.refresh_tray()
+        self.follow_true_peak()
         self.settings.update_hw_mixer(s, self.engine_error)
         sep = "<span style='color:#2a4552'>&nbsp;&nbsp;·&nbsp;&nbsp;</span>"
         if s is None:
@@ -2992,6 +2997,7 @@ class MainWindow(QMainWindow):
             if s["rate"] and speed_mode(s["rate"]) != self.mode:
                 self.rate, self.mode = s["rate"], speed_mode(s["rate"])
                 self.rebuild_all()
+                self.follow_true_peak()
         self.status.setText(txt)
         active = s is not None and s["hw"] == "active"
         if active and not self._hw_seen:
@@ -3035,11 +3041,21 @@ class MainWindow(QMainWindow):
 
     def apply_meter_prefs(self):
         prefs = self.settings.meter_prefs
-        Meter.show_rms = prefs["meter_rms"]
+        changed, Meter.mode = Meter.mode != prefs["meter_mode"], prefs["meter_mode"]
         Meter.hold_s = prefs["peak_hold"]
         Meter.over_count = prefs["over_samples"]
-        for s in [*self.strips.values(), *self.control_playback_strips, *self.control_capture_strips]:
-            s.meter.update()
+        for s in [*self.strips.values(), *self.control_strips, *self.control_playback_strips,
+                  *self.control_capture_strips]:
+            s.meter.clear() if changed else s.meter.update()
+        if changed:
+            self.true_peak.forget_problem()
+        self.follow_true_peak()
+
+    def follow_true_peak(self):
+        """True peaks are measured only while the meters show them and the window is shown."""
+        want = Meter.mode == "true" and self._shown and self._engine_up
+        self.true_peak.follow({kind: list(self.dev.pcm_channels(kind, self.mode))
+                               for kind in ("in", "play")} if want else None)
 
     def update_meters(self):
         now = time.monotonic()
@@ -3051,6 +3067,13 @@ class MainWindow(QMainWindow):
                     panel.curve.set_level(None)
             return
         src, out, rms_src, rms_out, over_src, over_out = meters
+        measured = self.true_peak.read() if Meter.mode == "true" else {}
+
+        def true(kind, channels):
+            """The true peaks of a strip's channels, or None without one for each of them."""
+            if all((kind, c) in measured for c in channels):
+                return [measured[kind, c] for c in channels]
+
         for row, base, peaks, rms, overs in (
                 (self.row_in, 0, src, rms_src, over_src),
                 (self.row_play, N_IN, src, rms_src, over_src),
@@ -3060,7 +3083,8 @@ class MainWindow(QMainWindow):
                 chans = [base + c for c in s.channels]
                 s.meter.push([peaks[c] for c in chans], dt,
                              [rms[c] for c in chans] if with_rms else None,
-                             [overs[c] for c in chans] if self.dev.meter_overs else None)
+                             [overs[c] for c in chans] if self.dev.meter_overs else None,
+                             true(row.kind, s.channels))
         for s in self.control_strips:
             if all(c < len(out) for c in s.channels):
                 s.meter.push([out[c] for c in s.channels], dt,
@@ -3069,14 +3093,17 @@ class MainWindow(QMainWindow):
                              [over_out[c] for c in s.channels] if self.dev.meter_overs else None)
         for s in self.control_playback_strips:
             chans = [N_IN + c for c in s.channels]
+            levels = true("play", s.channels)
             s.meter.push([max(src[c] for c in chans)], dt,
                          [max(rms_src[c] for c in chans)]
                          if "play" in self.dev.meter_rms else None,
-                         [max(over_src[c] for c in chans)] if self.dev.meter_overs else None)
+                         [max(over_src[c] for c in chans)] if self.dev.meter_overs else None,
+                         levels and [max(levels)])
         for s in self.control_capture_strips:
             s.meter.push([src[c] for c in s.channels], dt,
                          [rms_src[c] for c in s.channels] if "in" in self.dev.meter_rms else None,
-                         [over_src[c] for c in s.channels] if self.dev.meter_overs else None)
+                         [over_src[c] for c in s.channels] if self.dev.meter_overs else None,
+                         true("in", s.channels))
         for (which, _), panel in self.fx_panels.items():
             if which == "dyn":
                 peaks = src if panel.kind == "in" else out
@@ -3099,6 +3126,7 @@ class MainWindow(QMainWindow):
             return
         if self.cue is not None:        # the interface keeps mixing: Main Out's own mix again
             self.set_cue(self.cue, False)
+        self.true_peak.stop(wait=True)
         self.record.stop(wait=True)     # a take ends with the window: its files are complete
         self.desktop_volume.stop()
         self.mackie.stop()

@@ -31,6 +31,8 @@ UI_SCALE_DEFAULT = 1.0
 UI_SCALE_MIN, UI_SCALE_MAX = 0.5, 3.0
 UI_SCALES = (0.8, 1.0, 1.25, 1.5, 1.75, 2.0)
 PEAK_HOLD_DEFAULT = 1.5
+# what the meters show: RMS inside the peak (as TotalMix), sample peak, RMS or true peak
+METER_MODES = ("both", "peak", "rms", "true")
 PEAK_HOLDS = (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 9.9)   # seconds, offered in the settings
 
 
@@ -257,14 +259,18 @@ def load_update_prefs():
 
 
 def load_meter_prefs(ui=None):
-    """The viewer's meter options from ui.json (or the dict ui): RMS shown, the peak hold
+    """The viewer's meter options from ui.json (or the dict ui): what the meters show
+    (METER_MODES; up to 0.4.0 there was only meter_rms, false for peak alone), the peak hold
     time in seconds (0.1 to 9.9, as in TotalMix) and the full-scale samples in a row that
-    count as an over (1 to 10). Saved with save_ui(meter_rms=..., peak_hold=...,
+    count as an over (1 to 10). Saved with save_ui(meter_mode=..., peak_hold=...,
     over_samples=...); a missing or damaged value is its default."""
     ui = load_ui() if ui is None else ui
     hold, over = ui.get("peak_hold"), ui.get("over_samples")
+    mode = ui.get("meter_mode")
+    if mode not in METER_MODES:
+        mode = "peak" if ui.get("meter_rms") is False else "both"
     return {
-        "meter_rms": ui.get("meter_rms") is not False,
+        "meter_mode": mode,
         "peak_hold": round(min(9.9, max(0.1, hold)), 1) if is_num(hold) else PEAK_HOLD_DEFAULT,
         "over_samples": over if is_index(over, 11) and over else 1,
     }

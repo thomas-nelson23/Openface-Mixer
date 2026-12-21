@@ -184,10 +184,41 @@ class RecorderAudioTest(unittest.TestCase):
         third.send_signal(signal.SIGTERM)
         self.assertEqual(self.lines_until(third, "stopped")[-1][1], "user")
 
+    def meter(self, *args):
+        process = self.spawn([str(self.recorder), "--stdin", "--capture-node", "alsa_input.fake",
+                              "--playback-node", "alsa_output.fake", *args],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.end, process)
+        return process
+
+    def test_metering_gives_every_channels_level_and_leaves_with_the_window(self):
+        self.interface("alsa_input.fake", "capture", 8)
+        self.interface("alsa_output.fake", "monitor", 4)
+        process = self.meter("--meter", "in:0-7", "--meter", "play:0-3")
+        self.assertEqual(self.lines_until(process, "started")[-1], ["started", "48000"])
+        for _ in range(5):                      # past the step the first samples are
+            levels = self.lines_until(process, "levels")[-1][1:]
+        self.assertEqual(len(levels), 12)
+        for got, port in zip(levels, [*range(8), *range(4)]):
+            self.assertAlmostEqual(float(got), (port + 1) / 64, places=3)
+        process.stdin.close()
+        self.assertEqual(self.lines_until(process, "stopped")[-1][1], "user")
+        self.assertEqual(process.wait(timeout=5), 0)
+
+    def test_metering_goes_on_without_the_channels_that_are_missing(self):
+        self.interface("alsa_input.fake", "capture", 2)
+        process = self.meter("--meter", "in:0-2", "--meter", "play:0-0")
+        self.assertIn(["missing", "in:2", "play:0"], self.lines_until(process, "started"))
+        for _ in range(5):
+            levels = self.lines_until(process, "levels")[-1][1:]
+        self.assertEqual([round(float(v) * 64, 1) for v in levels], [1, 2, 0, 0])
+
     def test_bad_arguments(self):
         for args in (["--dir", str(self.tmp)], ["--dir", str(self.tmp), "--track", "out:0:a.wav"],
                      ["--dir", str(self.tmp), "--track", "in:0:../a.wav"],
                      ["--dir", str(self.tmp), "--track", "in:0:a.wav", "--track", "in:1:a.wav"],
+                     ["--meter", "in:3-1"], ["--meter", "out:0-1"], ["--meter", "in:0-192"],
+                     ["--dir", str(self.tmp), "--track", "in:0:a.wav", "--meter", "in:0-1"],
                      ["--dir", str(self.tmp / "nowhere"), "--track", "in:0:a.wav"]):
             done = subprocess.run([str(self.recorder), *args], env=self.env,
                                   capture_output=True, text=True)

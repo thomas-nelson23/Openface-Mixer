@@ -26,15 +26,18 @@ QWIDGETSIZE_MAX = 16777215      # Qt's "no maximum size"
 
 
 class Meter(QWidget):
-    """Peak bars with a hold line and clip lights. Where the device reports RMS the bar is lit
-    up to the RMS level and dimmed above it, up to the peak, as TotalMix draws RMS inside the
-    peak. The viewer's meter options (config.load_meter_prefs) are set on the class."""
+    """Level bars with a hold line and clip lights. mode is what they show: "both" lights the
+    bar up to the RMS level and dims it above, up to the peak, as TotalMix draws RMS inside the
+    peak; "peak", "rms" and "true" (true peak) show that one level, and the hold line and the
+    readout follow it. A level a channel doesn't have is replaced by its sample peak. The
+    viewer's meter options (config.load_meter_prefs) are set on the class."""
     FLOOR_DB = -80.0
     hold_s = 1.5            # how long the hold line stays at a peak
-    show_rms = True         # draw the RMS level where the device reports one
+    mode = "both"           # config.METER_MODES
     over_count = 1          # full-scale samples in a row that light the clip light, where the
                             # device counts them (push's overs); elsewhere one sample does
-    peak_changed = Signal(float)   # max peak (dBFS) since last reset
+    peak_changed = Signal(float)   # highest level shown (dBFS) since last reset
+    reading_changed = Signal(str)  # what the readout is: "peak", "RMS level" or "true peak"
 
     def __init__(self, channels=1, parent=None):
         super().__init__(parent)
@@ -44,6 +47,7 @@ class Meter(QWidget):
         self.clip = [False] * channels
         self.max_peak = 0.0
         self._shown_peak = None
+        self.reading = "peak"
         self.bar = px(4)                      # bar width; one pixel gap between bars
         self.horizontal = None
         self.set_horizontal(False)
@@ -63,15 +67,25 @@ class Meter(QWidget):
             self.setFixedWidth(across)
             self.setMinimumHeight(px(60))
 
-    def push(self, peaks, dt, rms=None, overs=None):
-        """peaks (and rms, if the device reports it) are linear levels per channel, overs the
-        full-scale samples in a row the device counted, if it counts them."""
+    def push(self, peaks, dt, rms=None, overs=None, true=None):
+        """peaks (and rms, if the device reports it, and true, the true peaks, if they are
+        measured) are linear levels per channel, overs the full-scale samples in a row the
+        device counted, if it counts them."""
+        shown, reading = peaks, "peak"
+        if self.mode == "rms" and rms is not None:
+            shown, reading = rms, "RMS level"
+        elif self.mode == "true" and true is not None:
+            # never below the sample peak, which the interface may have reported first
+            shown, reading = [max(t, p) for t, p in zip(true, peaks)], "true peak"
+        if reading != self.reading:
+            self.reading = reading
+            self.reading_changed.emit(reading)
         now = time.monotonic()
         fall = 10 ** (-26.0 * dt / 20.0)  # 26 dB/s release
         floor = 10 ** (self.FLOOR_DB / 20.0)
         before = (self.levels[:], self.rms, [h[0] for h in self.holds], self.clip[:])
-        for i, p in enumerate(peaks):
-            v = max(p, self.levels[i] * fall)
+        for i, (p, s) in enumerate(zip(peaks, shown)):
+            v = max(s, self.levels[i] * fall)
             v = v if v >= floor else 0.0    # below the scale: drawn as empty anyway
             self.levels[i] = v
             if v >= self.holds[i][0] or now - self.holds[i][1] > self.hold_s:
@@ -79,15 +93,17 @@ class Meter(QWidget):
             if p >= 0.999 and (overs is None or self.over_count <= 1
                                or overs[i] >= self.over_count):
                 self.clip[i] = True
-            self.max_peak = max(self.max_peak, p)
+            if reading == "true peak" and s > 1.0:      # over between the samples
+                self.clip[i] = True
+            self.max_peak = max(self.max_peak, s)
         if rms is not None:
             old = self.rms or [0.0] * len(peaks)
             self.rms = [v if v >= floor else 0.0
                         for v in (max(r, o * fall) for r, o in zip(rms, old))]
-        shown = round(lin2db(self.max_peak), 1) if self.max_peak > 1e-4 else None  # floor -80 dB
-        if shown != self._shown_peak:
-            self._shown_peak = shown
-            self.peak_changed.emit(NEG_INF if shown is None else shown)
+        top = round(lin2db(self.max_peak), 1) if self.max_peak > 1e-4 else None  # floor -80 dB
+        if top != self._shown_peak or self.clip != before[3]:
+            self._shown_peak = top
+            self.peak_changed.emit(NEG_INF if top is None else top)
         # ~80 meters at 30 fps: repaint only the ones whose picture changed (silent ones don't)
         if (self.levels, self.rms, [h[0] for h in self.holds], self.clip) != before:
             self.update()
@@ -102,6 +118,11 @@ class Meter(QWidget):
         self._shown_peak = None
         self.peak_changed.emit(NEG_INF)
         self.update()
+
+    def clear(self):
+        """Start over: the mode changed, and what is held belongs to the other level."""
+        self.levels = [0.0] * len(self.levels)
+        self.reset_peak()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -132,7 +153,7 @@ class Meter(QWidget):
         grad.setColorAt(0.2, QColor("#7fe9ff"))
         grad.setColorAt(0.45, QColor("#2ad4ff"))
         grad.setColorAt(1.0, QColor("#006b88"))
-        rms = self.rms if self.show_rms else None
+        rms = self.rms if self.mode == "both" else None
         for i, lv in enumerate(self.levels):
             x = 1 + i * (b + 1)
             p.fillRect(QRectF(x, top, b, h), QColor("#01070b"))
@@ -709,7 +730,7 @@ class Strip(QFrame):
         self.value.setToolTip(LEVEL_TIP)
         self._limited = ""
         self.peak = lcd_label("-∞")
-        self.peak.setToolTip("Peak level (dBFS) · click to reset peak / clip")
+        self.set_peak_tip("Highest {} (dBFS) · click to reset peak / clip")
         self.peak.setCursor(Qt.PointingHandCursor)
         readouts.addWidget(self.value)
         readouts.addWidget(self.peak)
@@ -727,6 +748,7 @@ class Strip(QFrame):
         self.fader.changed.connect(lambda db: self.value.setText(fmt_db(db)))
         self.fader.type_requested.connect(self.type_level)
         self.meter.peak_changed.connect(self._show_peak)
+        self.meter.reading_changed.connect(lambda _: self.set_peak_tip(self._peak_tip))
         for b in (self.solo, self.mute, self.cue):
             b.toggled.connect(lambda _on: self.show_flags())
         self._set_title()
@@ -809,9 +831,15 @@ class Strip(QFrame):
         self.eq_btn.setAccessibleName(f"{self.name} EQ")
         self.dyn_btn.setAccessibleName(f"{self.name} dynamics")
 
+    def set_peak_tip(self, text):
+        """The peak readout's tooltip; {} is what the meter shows now (Meter.reading)."""
+        self._peak_tip = text
+        self.peak.setToolTip(text.format(self.meter.reading))
+
     def _show_peak(self, db):
         self.peak.setText(fmt_db(db) if db != NEG_INF else "-∞")
-        hot = db != NEG_INF and db >= -0.05
+        # by the clip lights too: an RMS level stays low while the peaks clip
+        hot = db != NEG_INF and db >= -0.05 or any(self.meter.clip)
         self.peak.setStyleSheet(lcd_style("#ff2a4f", "white") if hot else lcd_style())
         if hot != self.clipped:
             self.clipped = hot

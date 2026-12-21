@@ -445,12 +445,17 @@ class UiScaleTest(unittest.TestCase):
         self.assertEqual(config.load_update_prefs(), (True, "releases"))
 
     def test_meter_options(self):
-        default = {"meter_rms": True, "peak_hold": 1.5, "over_samples": 1}
+        default = {"meter_mode": "both", "peak_hold": 1.5, "over_samples": 1}
         self.assertEqual(config.load_meter_prefs(), default)
         config.save_ui_scale(1.25)
-        config.save_ui(meter_rms=False, peak_hold=3.0, over_samples=4)
+        config.save_ui(meter_mode="true", peak_hold=3.0, over_samples=4)
         self.assertEqual(config.load_meter_prefs(),
-                         {"meter_rms": False, "peak_hold": 3.0, "over_samples": 4})
+                         {"meter_mode": "true", "peak_hold": 3.0, "over_samples": 4})
+        # the choice there was before: RMS shown or not
+        self.assertEqual(config.load_meter_prefs({"meter_rms": False})["meter_mode"], "peak")
+        self.assertEqual(config.load_meter_prefs({"meter_rms": True})["meter_mode"], "both")
+        self.assertEqual(config.load_meter_prefs({"meter_rms": False, "meter_mode": "rms"}),
+                         {**default, "meter_mode": "rms"})
         self.assertEqual(config.load_ui_scale(), 1.25)
         # TotalMix's ranges: 0.1 to 9.9 s, 1 to 10 samples
         self.assertEqual(config.load_meter_prefs({"peak_hold": 20, "over_samples": 10}),
@@ -462,6 +467,7 @@ class UiScaleTest(unittest.TestCase):
                         '{"peak_hold": NaN, "over_samples": 11}',
                         '{"peak_hold": 1e999, "over_samples": 0}',
                         '{"peak_hold": true, "over_samples": true}',
+                        '{"meter_mode": "vu"}', '{"meter_mode": ["rms"]}',
                         '{"over_samples": 2.5, "peak_hold": [1]}'):
             config.UI_FILE.write_text(damaged)
             self.assertEqual(config.load_meter_prefs(), default, damaged)
