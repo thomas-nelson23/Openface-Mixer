@@ -550,7 +550,8 @@ class Strip(QFrame):
 
     key identifies the strip in the model ("in:0", "play:2", "out:16"); see model.strip_key().
     """
-    WIDTH = 62
+    WIDTH = 68                           # wide enough for "AN 11/12" beside the settings button
+    FX_WIDTH = WIDTH + 16                # with the FX send fader beside the meter
     FOLDED = 42                          # height of a folded strip: its name tag over its meter
     clicked = Signal()
     flags_changed = Signal()             # folded: its solo, mute or clip mark changed
@@ -732,7 +733,7 @@ class Strip(QFrame):
         self.set_selected(False)
 
     def add_fx_level(self):
-        self.width_px = px(78)
+        self.width_px = px(self.FX_WIDTH)
         self.setFixedWidth(self.width_px)
         self.fx_level_box = QWidget()
         layout = QVBoxLayout(self.fx_level_box)
@@ -783,8 +784,15 @@ class Strip(QFrame):
             width -= self.name_badge.width() + 1
         if self.icon:
             width -= px(16)
-        self.title.setText(QFontMetrics(self.title.font()).elidedText(self.name, Qt.ElideRight,
-                                                                      width))
+        # A name that doesn't fit is set a size smaller before it is shortened, so pair names
+        # like "ADAT 13/14" stay whole.
+        normal = font(SANS, 10, QFont.DemiBold)
+        chosen = normal
+        if QFontMetrics(normal).horizontalAdvance(self.name) > width:
+            chosen = font(SANS, 9, QFont.DemiBold)
+        if self.title.font() != chosen:
+            self.title.setFont(chosen)
+        self.title.setText(QFontMetrics(chosen).elidedText(self.name, Qt.ElideRight, width))
         name = self.name if self.name == self.standard else f"{self.name} ({self.standard})"
         action = ("Click to edit this output's submix · " if self.kind == "out" else
                   "Click to unfold the row · " if self.folded else "")

@@ -1188,6 +1188,27 @@ static int nodes_parse(char *text, struct pw_node_cfg *cfg, int max)
 						entry->chan[mode][side];
 			}
 			pairs++;
+		} else if (!entry->source) {
+			/* An old-style linked "sink" line (Openface before Desktop Audio devices):
+			 * make it the stereo desktop device the app would write for it, keeping its
+			 * node name, so desktop audio survives an update until the app rewrites the file. */
+			if (out == max)
+				return -1;
+			struct pw_node_cfg *c = &cfg[out++];
+			*c = *entry;
+			c->link = false;
+			c->aggregate = true;
+			c->playback_enabled = true;
+			c->layout = DESKTOP_STEREO;
+			c->n_channels = 2;
+			for (int mode = 0; mode < 3; mode++)
+				for (int side = 0; side < 2; side++)
+					c->desktop_chan[mode][side] = entry->chan[mode][side];
+			for (unsigned int side = 0; side < 2; side++)
+				if (snprintf(c->channel_names[side], sizeof(c->channel_names[side]),
+					     "%s Pair 1/audio_in %u", c->desc, side + 1) >=
+				    (int)sizeof(c->channel_names[side]))
+					return -1;
 		} else {
 			if (out == max)
 				return -1;
@@ -1256,8 +1277,10 @@ static int nodes_read(const struct data *d, struct pw_node_cfg *cfg)
 	bool whole = feof(f) && !ferror(f);
 	fclose(f);
 	int n = -1;
+	bool legacy = false;
 	if (whole && len < sizeof(text)) {
 		text[len] = '\0';
+		legacy = strncmp(text, "sink ", 5) == 0 || strstr(text, "\nsink ") != NULL;
 		n = nodes_parse(text, cfg, MAX_NODES);
 	}
 	if (n < 0) {
@@ -1265,6 +1288,15 @@ static int nodes_read(const struct data *d, struct pw_node_cfg *cfg)
 			"audio devices\n", path);
 		return nodes_default(d, cfg);
 	}
+	bool devices = false;
+	for (int i = 0; i < n; i++)
+		devices = devices || cfg[i].aggregate;
+	if (legacy)
+		fprintf(stderr, "openface-mixer: %s has old-style sink lines; using them as stereo "
+			"desktop devices (open Openface Mixer to save the new format)\n", path);
+	if (n > 0 && !devices)
+		fprintf(stderr, "openface-mixer: %s lists inputs but no desktop audio device to put "
+			"them on; open Openface Mixer to rewrite it\n", path);
 	return n;
 }
 

@@ -12,6 +12,18 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   you choose another), with one 24-bit WAV file per armed strip, named after the strip: mono
   for a mono strip, stereo for a linked pair. Inputs are recorded before the mixer, playback
   channels as programs play them. See [Recording](README.md#recording). (#77)
+- **Install in one line** on Arch, CachyOS, Debian, Ubuntu, Fedora and openSUSE:
+  `curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash`.
+  `make install` now installs missing packages with apt, dnf and zypper as well as pacman
+  (PySide6 from pip on Ubuntu 24.04 and Debian 12).
+- **Desktop audio works right after an update,** before the app is opened: the engine now
+  reads an older sinks.conf's playback sinks as stereo Desktop Audio devices under the same
+  names, and says so in its log, instead of making no desktop devices at all (#82).
+- **Channel names have more room.** Strips are a little wider, and a name that still doesn't
+  fit is set one size smaller before it is shortened, so names like *AN 11/12* and
+  *ADAT 13/14* show whole beside the settings button.
+- The README and docs/HARDWARE.md say the ARC USB goes into the computer: an ARC on an
+  interface's own remote port (UFX+) is read by the unit and never reaches the computer.
 
 - **Upgrading keeps your desktop audio.** A mix from 0.4.0 comes over with its playback sink,
   any further sinks and its sources as Desktop Audio devices under the same names, and the

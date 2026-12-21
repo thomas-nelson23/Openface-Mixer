@@ -140,6 +140,12 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 
 ## Installation
 
+On Arch, CachyOS, Debian, Ubuntu, Fedora or openSUSE:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash
+```
+
 See [installation and requirements](docs/INSTALL.md) for dependencies, install and uninstall
 commands, and update options.
 
@@ -328,7 +334,7 @@ the output pair set as **Main Out** and are not part of presets:
 *Phones* takes up to four headphone outputs. Talkback always goes to all of them; tick further
 outputs under *Talkback to* if others should hear it too.
 
-Plug in an **RME ARC USB** (into the computer, not the Digiface) and it works with the default
+Plug in an **RME ARC USB** (into the computer, not the interface: an ARC on a remote port such as the UFX+'s is read by the unit itself and never reaches the computer) and it works with the default
 TotalMix layout printed on it:
 
 - Rows 1 and 2: recall presets 1 to 8.
