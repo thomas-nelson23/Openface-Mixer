@@ -366,6 +366,12 @@ def stylesheet():
         QPushButton#slot:hover {{ border-color:{c}; }}
         QPushButton#slot:pressed {{ background:rgba(42,212,255,0.16); }}
         QPushButton#store:checked {{ background:{r}; border-color:{r}; color:white; }}
+        QPushButton#record {{ border-color:rgba(255,42,79,0.6); color:white; }}
+        QPushButton#record:hover {{ background:rgba(255,42,79,0.16); border-color:{r}; }}
+        QPushButton#record:checked {{ background:{r}; border-color:{r}; color:white; }}
+        QPushButton#recfolder {{ font-family:{MONO_STACK}; font-size:{p(10)}px; color:{s};
+                                border-radius:{p(6)}px; }}
+        QPushButton#recfolder::menu-indicator {{ image:none; width:0; }}
         QLabel#lcd {{ background:rgba(4,12,18,0.6); color:{s}; border:1px solid {HAIR};
                      border-radius:{p(11)}px; padding:{p(4)}px {p(14)}px; font-family:{MONO_STACK};
                      font-size:{p(10)}px; }}

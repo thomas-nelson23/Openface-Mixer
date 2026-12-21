@@ -96,6 +96,7 @@ fill() {    # fill SRC DEST: install SRC with @BINDIR@ filled in
     sed "s|@BINDIR@|$bindir|g" "$1" > "$2"
 }
 install -Dm755 engine/openface-mixer-engine "$DESTDIR$PREFIX/bin/openface-mixer-engine"
+install -Dm755 engine/openface-mixer-recorder "$DESTDIR$PREFIX/bin/openface-mixer-recorder"
 rm -rf "$DESTDIR$SHARE"
 mkdir -p "$DESTDIR$SHARE"
 cp -r openface_mixer "$DESTDIR$SHARE/"

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_ID, APP_NAME
-from . import arc, commands, config, control_room, fx, hdspe, osc_remote, sinks, tray
+from . import arc, commands, config, control_room, fx, hdspe, osc_remote, recorder, sinks, tray
 from .channel_settings import ChannelSettings
 from .fx_panels import DynamicsPanel, EqPanel, FxUnitPanel, RoomEqPanel
 from .config import (
@@ -42,6 +42,7 @@ from .model import (
     strip_channels, strip_color, strip_hidden, strip_icon, strip_key, strip_submix, submix_of,
     trim_sends,
 )
+from .record_controls import RecordControls
 from .presets import (
     PresetBank, export_mix, export_workspace, import_mix, import_workspace,
     load_channel_fx_presets, save_channel_fx_presets,
@@ -144,6 +145,7 @@ class MainWindow(QMainWindow):
         self.row_out = Row("out", "Hardware Outputs",
                            "master level · click a name tag to edit its submix", KIND_COLOR["out"])
         self.row_in.head_row.addWidget(self._build_mix_tools())
+        self.row_play.head_row.addWidget(self._arm_button("play", "playback"))
         for r in (self.row_in, self.row_play, self.row_out):
             rows.addWidget(r)
             r.set_folded(r.kind in self.st["folded"])
@@ -331,6 +333,25 @@ class MainWindow(QMainWindow):
 
         top.addSpacing(px(4))
 
+        # the recorder: where takes go, the running time and Record, shown with the strips' R
+        # buttons while Rec is on
+        self.record_shown = load_ui().get("record_shown") is True
+        self.record = RecordControls(self, self.dev, self.record_plan, self.notify)
+        self.record.changed.connect(self.record_changed)
+        for widget in (self.record.folder_btn, self.record.readout, self.record.button):
+            widget.setCursor(Qt.PointingHandCursor)
+            widget.setVisible(self.record_shown)
+            top.addWidget(widget)
+        self.record.readout.setCursor(Qt.ArrowCursor)
+        self.rec_btn = QPushButton("Rec")
+        self.rec_btn.setCheckable(True)
+        self.rec_btn.setChecked(self.record_shown)
+        self.rec_btn.setCursor(Qt.PointingHandCursor)
+        self.rec_btn.setToolTip("Show or hide the recorder: the R buttons on the strips, the "
+                                "recordings folder and Record")
+        self.rec_btn.toggled.connect(self.show_recorder)
+        top.addWidget(self.rec_btn)
+
         # TotalMix FX: the Reverb / Echo panel (interfaces with effects only)
         self.fx_btn = QPushButton("FX")
         self.fx_btn.setCheckable(True)
@@ -372,9 +393,25 @@ class MainWindow(QMainWindow):
                 b.setAccessibleName(f"{kind.title()} group {g}")
                 lay.addWidget(b)
                 self.group_btns[kind, g] = b
+        lay.addSpacing(px(8))
+        lay.addWidget(self._arm_button("in", "input"))
         for b in (self.trim_btn, *self.group_btns.values()):
             b.setFixedHeight(px(16))        # as high as the row's title, which sets the line
         return box
+
+    def _arm_button(self, kind, word):
+        """A row's Arm all for the recorder, shown with the R buttons (show_recorder)."""
+        if not hasattr(self, "arm_btns"):
+            self.arm_btns = {}
+        b = small_button("Arm all", SOLO.name(), "#ffffff", width=52,
+                         tip=f"Arm every {word} channel shown for recording; click again to "
+                             "disarm them all")
+        b.setAccessibleName(f"Arm all {word} channels")
+        b.setFixedHeight(px(16))
+        b.clicked.connect(lambda _=False: self.arm_all(kind))
+        b.setVisible(self.record_shown)
+        self.arm_btns[kind] = b
+        return b
 
     def show_update_waiting(self, waiting):
         """The gear button, with a dot while the Updates section has an update to install."""
@@ -402,6 +439,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+,", self.settings_btn.toggle),
             ("Ctrl+E", lambda: (self.dev.fx is not None or self.dev.key in UFX_INPUT_DEVICES)
              and self.fx_btn.toggle()),
+            ("Ctrl+R", self.toggle_take),
             ("Ctrl+1", lambda: self.tabs.setCurrentIndex(0)),
             ("Ctrl+2", lambda: self.tabs.setCurrentIndex(1)),
             ("Escape", self.escape),
@@ -505,14 +543,16 @@ class MainWindow(QMainWindow):
 
     def fit_top_bar(self, window_width=None):
         """Drop the top bar's less important parts, one step at a time, until it fits the
-        window: first the SUBMIX / PRESETS captions, then the status readout shrinks to its
-        light, then the eight preset slots fold into a Presets menu."""
+        window: first the SUBMIX / PRESETS captions, then the recordings folder loses its path,
+        the status readout shrinks to its light, and the eight preset slots fold into a Presets
+        menu."""
         if window_width is None:
             window_width = self.width()
         # the bar's width after this resize (its own width() still shows the old layout)
         avail = window_width - 2 * px(12)
         lay = self.topbar.layout()
-        steps = (self._show_captions, self._show_status_detail, self._show_slots)
+        steps = (self._show_captions, lambda on: self.record.set_compact(not on),
+                 self._show_status_detail, self._show_slots)
         if self.topbar.minimumWidth() == 0:
             # the window may shrink down to the bar's most compact form, not its full one
             for show in steps:
@@ -677,7 +717,12 @@ class MainWindow(QMainWindow):
                       show_solo=True, show_settings=(kind == "in" and any(
                           self.dev.channel_has_settings(kind, ch) for ch in chans)) or (
                           self.dev.fx is not None),
-                      show_fx=kind == "in" and self.dev.fx is not None)
+                      show_fx=kind == "in" and self.dev.fx is not None,
+                      show_rec=self.record_shown)
+            s.rec.setChecked(recorder.is_armed(self.st, key))
+            s.rec.setEnabled(not self.record.recording)
+            s.rec.setAccessibleName(f"Record {title}")
+            s.rec.toggled.connect(lambda on, k=key: self.set_record_arm(k, on))
             s.stereo.setChecked(stereo)
             s.solo.setChecked(self.st["solo"][kind][c])
             s.solo.toggled.connect(lambda on, k=kind, ch=chans: self.set_solo(k, ch, on))
@@ -710,12 +755,88 @@ class MainWindow(QMainWindow):
             strips.append(s)
             self.strips[key] = s
         (self.row_in if kind == "in" else self.row_play).set_strips(strips)
+        self.refresh_record()
         self.close_stale_fx_panels()
         self.refresh_settings_buttons()
         self.refresh_sends(kind)
         self.matrix.rebuild()
         if self.solo_as_shown(kind):
             self.push_matrix()
+
+    # ---- recording
+    def record_plan(self):
+        """(tracks, names that can't be recorded) of a take started now: recorder.tracks()."""
+        return recorder.tracks(self.st, self.dev, self.mode, self.label, self.shown)
+
+    def set_record_arm(self, key, on):
+        recorder.set_armed(self.st, key, on)
+        self.refresh_record()
+        self.schedule_save()
+
+    def source_strips(self, kind=None):
+        return [s for s in self.strips.values()
+                if (s.kind == kind if kind else s.kind in recorder.KINDS)]
+
+    def all_armed(self, kind):
+        strips = self.source_strips(kind)
+        return bool(strips) and all(recorder.is_armed(self.st, s.key) for s in strips)
+
+    def arm_all(self, kind, on=None):
+        """A row's Arm all: arm every strip of the row that is shown, or (when they all are,
+        or with on false) disarm the row."""
+        if self.record.recording:
+            return
+        if on is None:
+            on = not self.all_armed(kind)
+        if on:
+            for strip in self.source_strips(kind):
+                recorder.set_armed(self.st, strip.key, True)
+        else:           # also what is armed out of sight (hidden, or another sample rate's)
+            self.st["record_arm"] = [k for k in self.st["record_arm"]
+                                     if not k.startswith(kind + ":")]
+        for strip in self.source_strips(kind):
+            strip.rec.blockSignals(True)
+            strip.rec.setChecked(recorder.is_armed(self.st, strip.key))
+            strip.rec.blockSignals(False)
+        self.refresh_record()
+        self.schedule_save()
+
+    def refresh_record(self):
+        self.record.refresh()
+        for kind, button in getattr(self, "arm_btns", {}).items():   # built after the strips
+            button.setChecked(self.all_armed(kind))
+
+    def show_recorder(self, on):
+        """The top bar's Rec: the recorder's controls and the strips' R buttons, or a mixer
+        without them. A take that is running keeps them."""
+        if self.record.recording and not on:
+            self.rec_btn.setChecked(True)
+            return
+        if on == self.record_shown:
+            return
+        self.record_shown = on
+        save_ui(record_shown=on)
+        for widget in (self.record.folder_btn, self.record.readout, self.record.button,
+                       *self.arm_btns.values()):
+            widget.setVisible(on)
+        for kind in recorder.KINDS:
+            self.rebuild_sources(kind)
+        self.topbar.setMinimumWidth(0)      # the bar's most compact form has changed
+        self.fit_top_bar()
+
+    def toggle_take(self):
+        """Ctrl+R: start or stop a take; the recorder shows itself for it."""
+        self.rec_btn.setChecked(True)
+        self.record.toggle()
+
+    def record_changed(self):
+        """A take started or ended: what is armed stays as it is while one runs."""
+        idle = not self.record.recording
+        for strip in self.source_strips():
+            strip.rec.setEnabled(idle)
+        for button in self.arm_btns.values():
+            button.setEnabled(idle)
+        self.refresh_tray()
 
     def solo_as_shown(self, kind):
         """Solo is what the strips show: off for a channel without one (hidden, or not there
@@ -1884,8 +2005,9 @@ class MainWindow(QMainWindow):
                           [self.presets.name(i) for i in range(N_SLOTS)],
                           self.st.get("active_slot"), main_available),
                 tray.icon_state(status, dim, muted),
-                tray.tooltip(self.dev.name, status, self.hw_text or "Connecting…", dim,
-                             muted))
+                "\n".join(filter(None, (
+                    tray.tooltip(self.dev.name, status, self.hw_text or "Connecting…", dim,
+                                 muted), self.record.tray_text()))))
 
     def refresh_tray(self):
         if self.tray is not None:
@@ -2977,6 +3099,7 @@ class MainWindow(QMainWindow):
             return
         if self.cue is not None:        # the interface keeps mixing: Main Out's own mix again
             self.set_cue(self.cue, False)
+        self.record.stop(wait=True)     # a take ends with the window: its files are complete
         self.desktop_volume.stop()
         self.mackie.stop()
         if self._scale_reopen:

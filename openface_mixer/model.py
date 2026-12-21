@@ -172,6 +172,7 @@ def default_state(selected=N_PAIRS - 1):
         "hidden_strips": [],              # single strips hidden with right-click > Hide channel
         "folded": [],                     # rows folded to names and meters: "in", "play", "out"
         "layouts": [None] * N_SLOTS,      # layout presets: None or {"name", LAYOUT_KEYS...}
+        "record_arm": [],                 # source strip keys the recorder records (recorder.py)
     }
     # transparent default: playback n -> output n, like the hardware with the mixer off
     for c in range(N_PLAY):
@@ -364,6 +365,9 @@ def upgrade_state(st, selected=N_PAIRS - 1, strict=False):
                  } if isinstance(st[k], dict) else {}
     st.update(checked_layout(st))
     st["layouts"] = checked_layouts(st["layouts"])
+    st["record_arm"] = ([k for k in st["record_arm"] if isinstance(k, str) and len(k) <= 8
+                         and k.startswith(("in:", "play:")) and valid_key(k)]
+                        if isinstance(st["record_arm"], list) else [])
     if not is_index(st["selected"], N_PAIRS):
         st["selected"] = selected
     selections = st["strip_submix"]

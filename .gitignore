@@ -1,5 +1,6 @@
 # build output
 engine/openface-mixer-engine
+engine/openface-mixer-recorder
 *.o
 
 # python
@@ -18,3 +19,4 @@ tests/test_fireface_usb
 tests/test_hdspe
 tests/test_matrix_file
 tests/test_engine_loop
+tests/fake_interface

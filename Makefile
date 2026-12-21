@@ -3,12 +3,13 @@ CC      ?= cc
 CFLAGS  ?= -O2 -Wall -Wextra -Wno-unused-parameter
 PW_FLAGS = $(shell pkg-config --cflags --libs libpipewire-0.3 libusb-1.0)
 ENGINE   = engine/openface-mixer-engine
+RECORDER = engine/openface-mixer-recorder
 
 .PHONY: all engine test-routing test-desktop-audio run run-engine test lint install uninstall clean help
 
 all: engine ## Build everything (just the engine; the GUI is plain Python)
 
-engine: $(ENGINE) ## Build the C mixer engine
+engine: $(ENGINE) $(RECORDER) ## Build the C mixer engine and the recorder
 
 ENGINE_SRC = engine/openface-mixer-engine.c engine/backend_digiface.c engine/digiface_usb.c \
 	     engine/fireface_fw.c engine/fireface_usb.c engine/hdspe.c engine/matrix_file.c
@@ -18,6 +19,9 @@ ENGINE_HDR = engine/backend.h engine/digiface_usb.h engine/fireface_fw.h engine/
 
 $(ENGINE): $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(ENGINE_SRC) $(PW_FLAGS) -lm
+
+$(RECORDER): engine/openface-mixer-recorder.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $< $(shell pkg-config --cflags --libs libpipewire-0.3) -lm
 
 test-routing: ## Test the engine's desktop routing on private PipeWire (needs PipeWire's JACK)
 	CC="$(CC)" python3 tests/run_routing_test.py
@@ -60,7 +64,7 @@ uninstall: ## Remove the user install (keeps saved mixes)
 	./scripts/uninstall.sh
 
 clean: ## Remove build output
-	rm -f $(ENGINE) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
+	rm -f $(ENGINE) $(RECORDER) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
 		tests/test_matrix_file tests/test_engine_loop
 	find . -name __pycache__ -prune -exec rm -rf {} +
 

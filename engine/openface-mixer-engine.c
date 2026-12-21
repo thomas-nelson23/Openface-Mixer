@@ -213,6 +213,7 @@ struct data {
 	struct capture_level capture_levels[MAX_SINK_PAIRS];
 	unsigned int n_capture_levels;
 	bool capture_levels_bad;
+	char published_nodes[2 * 160 + 32];   /* what audio-nodes holds: see publish_nodes() */
 	int speed;            /* 0, 1, 2: single, double or quad speed, as last reported */
 	uint32_t pw_reload;   /* the GUI's pw_reload as last seen */
 	bool no_sink;
@@ -837,10 +838,40 @@ done:
 	memcpy(d->shm->desktop_capture_link, capture, sizeof(capture));
 }
 
+/* Tells the recorder (openface-mixer-recorder, started by the GUI) which PipeWire nodes are the
+ * interface's: the device's `audio-nodes` file holds "capture NAME" and "playback NAME", a
+ * line for each one PipeWire has now. Rewritten only when that changes. */
+static void publish_nodes(struct data *d)
+{
+	struct obj *capture = device_node(d, true), *playback = device_node(d, false);
+	char text[sizeof(d->published_nodes)], path[512], tmp[520];
+	int n = 0;
+
+	text[0] = '\0';
+	if (capture)
+		n += snprintf(text + n, sizeof(text) - n, "capture %s\n", capture->name);
+	if (playback)
+		n += snprintf(text + n, sizeof(text) - n, "playback %s\n", playback->name);
+	if (strcmp(text, d->published_nodes) == 0)
+		return;
+	config_path(d, "audio-nodes", path, sizeof(path));
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE *f = fopen(tmp, "w");
+	if (f == NULL)
+		return;
+	bool ok = fputs(text, f) >= 0;
+	ok = fclose(f) == 0 && ok;
+	if (ok && rename(tmp, path) == 0)
+		snprintf(d->published_nodes, sizeof(d->published_nodes), "%s", text);
+	else
+		unlink(tmp);
+}
+
 /* Link each duplex Desktop Audio node to its assigned physical channels. */
 static void relink(struct data *d)
 {
 	routing_link(d);
+	publish_nodes(d);
 	unsigned int linked = 0;
 	for (int i = 0; i < d->n_routings; i++) {
 		struct routing *r = d->routings[i];
@@ -2299,6 +2330,7 @@ static void do_quit(void *userdata, int signal_number)
 static void engine_defaults(struct data *d)
 {
 	memset(d, 0, sizeof(*d));
+	d->published_nodes[0] = '\1';   /* not written yet: the first relink writes the file */
 }
 
 int main(int argc, char *argv[])

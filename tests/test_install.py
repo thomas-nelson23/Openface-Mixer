@@ -91,6 +91,7 @@ class InstallTest(ScriptTest):
         _, calls = self.run_script("install.sh", DESTDIR=str(pkg), PREFIX="/usr")
         self.assertEqual(self.files(pkg), [
             "usr/bin/openface-mixer", "usr/bin/openface-mixer-engine",
+            "usr/bin/openface-mixer-recorder",
             "usr/lib/systemd/user/openface-mixer-engine.service",
             "usr/lib/systemd/user/openface-mixer-engine@.service",
             "usr/lib/udev/rules.d/70-rme-digiface.rules",
@@ -125,6 +126,7 @@ class InstallTest(ScriptTest):
             ".config/systemd/user/openface-mixer-engine.service",
             ".config/systemd/user/openface-mixer-engine@.service",
             "my apps/bin/openface-mixer", "my apps/bin/openface-mixer-engine",
+            "my apps/bin/openface-mixer-recorder",
             "my apps/share/applications/openface-mixer.desktop",
             "my apps/share/icons/hicolor/scalable/apps/openface-mixer.svg"] + checkout)
         self.assertIn(f'\nExec="{prefix}/bin/openface-mixer"\n',
