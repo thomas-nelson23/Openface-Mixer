@@ -216,7 +216,7 @@ runs at.
 
 ### Recording
 
-Openface records straight to files, without a DAW: one WAV file per channel.
+Openface records straight to files, without a DAW: one WAV or FLAC file per channel.
 
 ![The recorder: R buttons on the strips, and the folder, counter and Record in the top bar](docs/screenshots/recording.png)
 
@@ -235,13 +235,18 @@ Openface records straight to files, without a DAW: one WAV file per channel.
   interface's sample rate. Nothing is ever overwritten.
 - **Folder:** the folder button in the top bar shows where takes go, `~/Music/Openface` to
   begin with. Click it to choose another folder, open it, or open the last take.
+- **File format:** WAV to begin with. Choose **FLAC** in the same menu for files about half
+  the size with exactly the same audio (lossless) and no 4 GB limit; the choice is remembered.
+  FLAC is offered when Openface was built with the FLAC library: `make install` in a terminal
+  adds it (the `flac` package on Arch, `libflac-dev` on Debian and Ubuntu, `flac-devel` on
+  Fedora and openSUSE).
 - **What is recorded:** inputs are recorded as they arrive at the interface, before the mixer:
   faders, mutes, pans and solo don't change the files. Playback channels are recorded as your
   programs play them. The mix outputs can't be recorded, because the interface mixes them
   itself and doesn't send them back to the computer.
 - A take stops by itself, with complete files, when the disk is nearly full, the sample rate
   changes, the interface is unplugged, or a file reaches the 4 GB a WAV file can hold (about
-  8 hours mono or 4 hours stereo at 48 kHz). Closing the window to the tray keeps recording;
+  8 hours mono or 4 hours stereo at 48 kHz; FLAC has no such limit). Closing the window to the tray keeps recording;
   quitting ends the take. Recording runs in a program of its own
   (`openface-mixer-recorder`), so a slow disk can't disturb the mixer.
 - Recording needs PipeWire to show the channels. If a take says a channel has no port, switch
@@ -461,7 +466,7 @@ protocols, channel mappings, and meters.
 | `~/.config/openface-mixer/ufx/`, `ufxfw/`, `ufx2/`, `ufx3/`, `ufxplus/` | The same for each UFX model and connection |
 | `~/.config/openface-mixer/raydat/`, `aio/`, `aiopro/`, `aes/` | The same for the HDSPe cards |
 | `~/.config/openface-mixer/device` | The device the GUI opened last |
-| `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys and the Tray icon setting, shared by all devices |
+| `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys, the recordings folder and file format, and the Tray icon setting, shared by all devices |
 | `~/.config/openface-mixer/audio-nodes` | The interface's PipeWire devices as the engine found them, for the recorder (one per interface, beside its `state.json`) |
 | `~/Music/Openface/` | Recordings, a dated folder per take (the folder can be changed from the top bar) |
 | `~/.cache/openface-mixer/engine-<device>.log` | Engine log (only when started without systemd) |

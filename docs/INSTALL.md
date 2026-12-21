@@ -31,18 +31,19 @@ before `bash` puts the checkout somewhere else.
 - Python 3.10+ with PySide6.
 - libusb 1.0 and udev rules for the Digiface and FireWire access (installed by `make install`).
 - Build tools: a C compiler, `pkg-config`, and the libpipewire development headers.
+- Optional: the FLAC library's development headers, for recording to FLAC as well as WAV.
 - `amixer` (alsa-utils) and `pactl` (libpulse).
 
 On Arch / CachyOS:
 
 ```sh
-sudo pacman -S --needed pyside6 qt6-svg libpipewire libusb alsa-utils libpulse gcc pkgconf make
+sudo pacman -S --needed pyside6 qt6-svg libpipewire libusb alsa-utils libpulse flac gcc pkgconf make
 ```
 
 On Debian 13 / Ubuntu 25.04 or newer:
 
 ```sh
-sudo apt install python3-pyside6.qtwidgets python3-pyside6.qtnetwork python3-pyside6.qtsvg libpipewire-0.3-dev libusb-1.0-0-dev alsa-utils pulseaudio-utils build-essential pkg-config
+sudo apt install python3-pyside6.qtwidgets python3-pyside6.qtnetwork python3-pyside6.qtsvg libpipewire-0.3-dev libusb-1.0-0-dev libflac-dev alsa-utils pulseaudio-utils build-essential pkg-config
 ```
 
 Ubuntu 24.04 and Debian 12 have no PySide6 packages. There, leave the three `python3-pyside6`
@@ -52,14 +53,14 @@ packages out and install PySide6 for your user with pip:
 On Fedora:
 
 ```sh
-sudo dnf install python3-pyside6 qt6-qtsvg pipewire-devel libusb1-devel alsa-utils pulseaudio-utils gcc make pkgconf-pkg-config
+sudo dnf install python3-pyside6 qt6-qtsvg pipewire-devel libusb1-devel flac-devel alsa-utils pulseaudio-utils gcc make pkgconf-pkg-config
 ```
 
 On openSUSE Tumbleweed (PySide6 is named after the Python version, `python313-pyside6` for
 Python 3.13):
 
 ```sh
-sudo zypper install python313-pyside6 pipewire-devel libusb-1_0-devel alsa-utils pulseaudio-utils gcc make pkgconf-pkg-config
+sudo zypper install python313-pyside6 pipewire-devel libusb-1_0-devel flac-devel alsa-utils pulseaudio-utils gcc make pkgconf-pkg-config
 ```
 
 `make install` installs these by itself where it finds pacman, apt, dnf or zypper.

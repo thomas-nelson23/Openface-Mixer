@@ -88,6 +88,17 @@ class FilesTest(unittest.TestCase):
                           "X 2.wav"])
         self.assertEqual(len(recorder.file_name("n" * 300)), 80)
 
+    def test_the_format_names_the_files_and_falls_back_to_wav(self):
+        self.assertEqual(recorder.file_names(["a", "A"], "flac"), ["a.flac", "A 2.flac"])
+        self.assertEqual(recorder.record_format({}), "wav")
+        self.assertEqual(recorder.record_format({"record_format": "flac"}), "flac")
+        self.assertEqual(recorder.record_format({"record_format": "flac"}, ("wav",)), "wav")
+        for bad in ("mp3", 3, None, ["flac"]):
+            self.assertEqual(recorder.record_format({"record_format": bad}), "wav")
+        self.assertEqual(recorder.format_name("flac"), "FLAC")
+        self.assertEqual(recorder.formats("/nonexistent/recorder"), ("wav",))
+        self.assertEqual(recorder.formats("/bin/true"), ("wav",))      # prints nothing
+
     def test_every_take_gets_a_dated_folder_of_its_own(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = datetime(2026, 12, 21, 14, 5, 59)

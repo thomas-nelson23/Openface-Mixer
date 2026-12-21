@@ -16,7 +16,8 @@ from .theme import px
 class RecordControls(QObject):
     """Owns the three top bar widgets (folder, readout, button) and one take at a time.
 
-    The window gives it what a take needs: plan() -> (tracks, names that can't be recorded),
+    The window gives it what a take needs: plan(format) -> (tracks, names that can't be
+    recorded),
     and notify(text, stay) for messages. changed is emitted when a take starts or ends."""
     changed = Signal()
 
@@ -58,6 +59,10 @@ class RecordControls(QObject):
     def base_dir(self):
         return recorder.record_dir(load_ui())
 
+    def format(self):
+        """The format the next take is written in: "wav" or "flac"."""
+        return recorder.record_format(load_ui(), recorder.formats())
+
     def set_compact(self, on):
         """A narrow window: the folder button without its path."""
         if self._compact != on:
@@ -69,8 +74,10 @@ class RecordControls(QObject):
         shown = recorder.short_path(base)
         self.folder_btn.setText("Folder" if self._compact else self.folder_btn.fontMetrics()
                                 .elidedText(shown, Qt.ElideLeft, px(170)))
-        self.folder_btn.setToolTip(f"Recordings go to {shown}\nEvery take gets a dated folder "
-                                   "of its own inside it. Click to choose another folder.")
+        self.folder_btn.setToolTip(f"Recordings go to {shown} as "
+                                   f"{recorder.format_name(self.format())} files\nEvery take "
+                                   "gets a dated folder of its own inside it. Click to choose "
+                                   "another folder or file format.")
         self.folder_btn.setAccessibleName(f"Recordings folder: {shown}")
         self.button.setChecked(self.recording)
         self.button.setText("■  Stop" if self.recording else "●  Record")
@@ -81,10 +88,11 @@ class RecordControls(QObject):
                                     f"{recorder.short_path(self.folder)}")
             self.button.setToolTip("Stop recording (Ctrl+R)")
         else:
-            take, _unavailable = self.plan()
+            take, _unavailable = self.plan(self.format())
             self.readout.setText(f"{len(take)} armed")
             self.readout.setToolTip("Channels armed for recording: click R on a strip")
-            self.button.setToolTip("Record every armed channel to its own file (Ctrl+R)")
+            self.button.setToolTip("Record every armed channel to its own "
+                                   f"{recorder.format_name(self.format())} file (Ctrl+R)")
 
     def tray_text(self):
         """A line for the tray tooltip while a take runs, else ""."""
@@ -104,9 +112,20 @@ class RecordControls(QObject):
         last = menu.addAction("Open last recording", lambda: self.open_folder(self.last_folder))
         last.setEnabled(self.last_folder is not None and Path(self.last_folder).is_dir())
         if self.base_dir() != recorder.DEFAULT_DIR:
-            menu.addSeparator()
             menu.addAction(f"Back to {recorder.short_path(recorder.DEFAULT_DIR)}",
                            lambda: self.set_folder(None))
+        menu.addSeparator()
+        head = menu.addAction("File format")
+        head.setEnabled(False)
+        available, current = recorder.formats(), self.format()
+        for key, name, note in recorder.FORMATS:
+            can = key in available
+            action = menu.addAction(f"{name}: {note}" if can else
+                                    f"{name}: needs the FLAC library, see the README")
+            action.setCheckable(True)
+            action.setChecked(key == current)
+            action.setEnabled(can and not self.recording)
+            action.triggered.connect(lambda _on=False, key=key: self.set_format(key))
 
     def choose_folder(self):
         base = self.base_dir()
@@ -120,6 +139,11 @@ class RecordControls(QObject):
         save_ui(record_dir=str(path) if path else None)
         self.refresh()
         self.notify(f"Recordings go to {recorder.short_path(self.base_dir())}", False)
+
+    def set_format(self, fmt):
+        save_ui(record_format=fmt)
+        self.refresh()
+        self.notify(f"Recordings are {recorder.format_name(self.format())} files", False)
 
     def open_folder(self, path):
         if path is None:
@@ -142,7 +166,7 @@ class RecordControls(QObject):
     def start(self):
         if self.recording:
             return
-        take, unavailable = self.plan()
+        take, unavailable = self.plan(self.format())
         if not take:
             self.notify("Nothing is armed: click R on the strips you want to record" if not
                         unavailable else "The armed channels are not there at this sample "

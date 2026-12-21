@@ -103,8 +103,8 @@ ends. Nothing it does (a slow or full disk, a crash) can reach the engine or the
 - The GUI (`recorder.py`, no Qt; `record_controls.py`) turns the armed strips into tracks:
   `--track in:3:Kick.wav`, `--track play:0,1:DAW.wav`, with the driver's PCM channel numbers
   (`Device.pcm_channels()`), into a new dated folder. `state["record_arm"]` holds the armed
-  strip keys per interface; it is not part of a mix or a preset. The recordings folder and
-  whether the recorder is shown are in `ui.json`.
+  strip keys per interface; it is not part of a mix or a preset. The recordings folder, the
+  file format and whether the recorder is shown are in `ui.json`.
 - The recorder is a PipeWire filter with one input port per channel. It links them itself to
   the capture node's `capture_AUXn` ports and, for playback channels, to the playback node's
   `monitor_AUXn` ports (`FL`/`FR` in a stereo profile). If a port is missing after three
@@ -113,8 +113,13 @@ ends. Nothing it does (a slow or full disk, a crash) can reach the engine or the
   thread converts to 24 bit and writes one WAV file per track. It takes every port's buffer in
   every cycle, also before the take has started: a buffer left waiting stalls the port on
   PipeWire 1.0. Frames that find the ring full are counted and reported, never waited for.
-- The WAV headers are rewritten every second, so a take that is cut off still opens. Files are
-  created with `O_EXCL`: nothing is overwritten.
+- A track whose file name ends in `.flac` is encoded with libFLAC (level 5) in the writer
+  thread, the others are WAV; one take can hold both. FLAC is a build option: the Makefile
+  defines `HAVE_FLAC` when `pkg-config` finds `flac`, so a machine without the headers still
+  builds a recorder (an in-app update can't install packages). `--formats` prints what a build
+  writes, and the GUI offers FLAC only then.
+- The WAV headers are rewritten and the FLAC files flushed every second, so a take that is cut
+  off still opens. Files are created with `O_EXCL`: nothing is overwritten.
 - It reports on stdout (`started RATE`, `status FRAMES BYTES LOST` twice a second,
   `stopped REASON FRAMES LOST`) and stops on `stop` or end of file on stdin (the GUI going
   away ends the take cleanly), on a signal, when a link disappears (unplugged, another

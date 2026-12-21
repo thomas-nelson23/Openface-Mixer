@@ -20,8 +20,12 @@ ENGINE_HDR = engine/backend.h engine/digiface_usb.h engine/fireface_fw.h engine/
 $(ENGINE): $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(ENGINE_SRC) $(PW_FLAGS) -lm
 
+# The recorder writes FLAC as well as WAV when libFLAC's headers are there; without them it is
+# built for WAV alone (`openface-mixer-recorder --formats` says which).
+FLAC_FLAGS = $(shell pkg-config --exists flac 2>/dev/null && echo -DHAVE_FLAC `pkg-config --cflags --libs flac`)
+
 $(RECORDER): engine/openface-mixer-recorder.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $< $(shell pkg-config --cflags --libs libpipewire-0.3) -lm
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $< $(shell pkg-config --cflags --libs libpipewire-0.3) $(FLAC_FLAGS) -lm
 
 test-routing: ## Test the engine's desktop routing on private PipeWire (needs PipeWire's JACK)
 	CC="$(CC)" python3 tests/run_routing_test.py

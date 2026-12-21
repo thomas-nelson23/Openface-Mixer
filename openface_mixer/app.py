@@ -764,9 +764,10 @@ class MainWindow(QMainWindow):
             self.push_matrix()
 
     # ---- recording
-    def record_plan(self):
-        """(tracks, names that can't be recorded) of a take started now: recorder.tracks()."""
-        return recorder.tracks(self.st, self.dev, self.mode, self.label, self.shown)
+    def record_plan(self, fmt="wav"):
+        """(tracks, names that can't be recorded) of a take started now, with files of format
+        fmt: recorder.tracks()."""
+        return recorder.tracks(self.st, self.dev, self.mode, self.label, self.shown, fmt)
 
     def set_record_arm(self, key, on):
         recorder.set_armed(self.st, key, on)

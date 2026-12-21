@@ -1,6 +1,7 @@
 """openface-mixer-recorder on a private PipeWire server, without hardware: a stand-in interface
 (tests/fake_interface.c) plays a known constant on every port, and the WAV files must hold
-exactly those. Skipped where PipeWire or its development files are not installed."""
+exactly those. Skipped where PipeWire or its development files are not installed; the FLAC
+test also where libFLAC's headers or the flac program are not."""
 import os
 import shutil
 import signal
@@ -21,6 +22,26 @@ def pipewire_flags():
                                        text=True, stderr=subprocess.DEVNULL).split()
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def flac_flags():
+    """As the Makefile builds the recorder: with FLAC where libFLAC's headers are installed."""
+    try:
+        return ["-DHAVE_FLAC"] + subprocess.check_output(
+            ["pkg-config", "--cflags", "--libs", "flac"], text=True,
+            stderr=subprocess.DEVNULL).split()
+    except (OSError, subprocess.CalledProcessError):
+        return []
+
+
+def decoded(path, through_errors=False):
+    """samples() of a FLAC file, decoded by the flac program (through_errors: of one that is
+    still being written, as far as it goes)."""
+    wav = Path(tempfile.mkdtemp(dir=path.parent.parent)) / "decoded.wav"
+    done = subprocess.run(["flac", "-d", "-s", "-f", *(["-F"] if through_errors else []),
+                           "-o", str(wav), str(path)], stderr=subprocess.DEVNULL)
+    assert through_errors or done.returncode == 0, path
+    return samples(wav)
 
 
 def samples(path):
@@ -50,8 +71,9 @@ class RecorderAudioTest(unittest.TestCase):
         cc, flags = os.environ.get("CC", "cc"), pipewire_flags()
         cls.recorder, cls.fake = cls.tmp / "recorder", cls.tmp / "fake_interface"
         subprocess.run([cc, "-O2", "-pthread", "-o", str(cls.recorder),
-                        str(ROOT / "engine" / "openface-mixer-recorder.c"), *flags, "-lm"],
-                       check=True)
+                        str(ROOT / "engine" / "openface-mixer-recorder.c"), *flags,
+                        *flac_flags(), "-lm"], check=True)
+        cls.formats = subprocess.check_output([str(cls.recorder), "--formats"], text=True).split()
         subprocess.run([cc, "-O2", "-o", str(cls.fake), str(ROOT / "tests" / "fake_interface.c"),
                         *flags], check=True)
         runtime = cls.tmp / "runtime"
@@ -140,6 +162,47 @@ class RecorderAudioTest(unittest.TestCase):
             self.assertEqual((channels, rate, len(frames)), (len(ports), 48000, total), name)
             self.assertEqual(set(frames), {tuple(level(p) for p in ports)}, name)
             self.assertEqual((folder / name).stat().st_size, 44 + total * len(ports) * 3)
+
+    def test_flac_files_hold_the_same_samples(self):
+        if "flac" not in self.formats or not shutil.which("flac"):
+            self.skipTest("needs libFLAC's development files and the flac program")
+        self.interface("alsa_input.fake", "capture", 8)
+        self.interface("alsa_output.fake", "monitor", 4)
+        process, folder = self.record("in:2:Kick.flac", "in:4,5:OH.FLAC", "play:0,1:DAW.wav")
+        self.assertEqual(self.lines_until(process, "started")[-1], ["started", "48000"])
+        status = self.lines_until(process, "status")[-1]
+        while int(status[1]) < 3 * 48000:
+            status = self.lines_until(process, "status")[-1]
+        self.assertEqual(status[3], "0")
+        # flushed every second: a take that is cut off now still plays
+        channels, rate, frames = decoded(folder / "OH.FLAC", through_errors=True)
+        self.assertEqual((channels, rate), (2, 48000))
+        self.assertGreater(len(frames), 48000)
+        process.stdin.write("stop\n")
+        process.stdin.flush()
+        stopped = self.lines_until(process, "stopped")[-1]
+        self.assertEqual(stopped[:2] + stopped[3:], ["stopped", "user", "0"])
+        self.assertEqual(process.wait(timeout=5), 0)
+        total = int(stopped[2])
+        for name, ports in (("Kick.flac", (2,)), ("OH.FLAC", (4, 5)), ("DAW.wav", (0, 1))):
+            read = decoded if name.lower().endswith(".flac") else samples
+            channels, rate, frames = read(folder / name)
+            self.assertEqual((channels, rate, len(frames)), (len(ports), 48000, total), name)
+            self.assertEqual(set(frames), {tuple(level(p) for p in ports)}, name)
+        self.assertEqual((folder / "Kick.flac").read_bytes()[:4], b"fLaC")
+        self.assertLess((folder / "Kick.flac").stat().st_size, total * 3)
+        # the finished file says how long it is and passes the flac program's own check
+        self.assertEqual(subprocess.run(["flac", "-t", "-s", str(folder / "Kick.flac")],
+                                        stderr=subprocess.DEVNULL).returncode, 0)
+        # and a FLAC file is never overwritten either
+        again = subprocess.run([str(self.recorder), "--capture-node", "alsa_input.fake", "--dir",
+                                str(folder), "--track", "in:0:Kick.flac"], env=self.env,
+                               stdout=subprocess.PIPE, text=True, timeout=20)
+        self.assertIn("stopped write-error", again.stdout)
+
+    def test_formats_are_listed(self):
+        self.assertEqual(self.formats[0], "wav")
+        self.assertLessEqual(set(self.formats), {"wav", "flac"})
 
     def test_a_channel_pipewire_does_not_have_records_nothing(self):
         self.interface("alsa_input.fake", "capture", 2)

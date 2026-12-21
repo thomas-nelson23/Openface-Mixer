@@ -266,14 +266,28 @@ class InstallTest(ScriptTest):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][:3], ["sudo", "apt-get", "install"])
         for pkg in ("python3-pyside6.qtwidgets", "python3-pyside6.qtsvg",
-                    "libpipewire-0.3-dev", "libusb-1.0-0-dev", "pulseaudio-utils"):
+                    "libpipewire-0.3-dev", "libusb-1.0-0-dev", "pulseaudio-utils",
+                    "libflac-dev"):
             self.assertIn(pkg, calls[0])
+
+    def test_the_flac_library_alone_never_asks_for_a_password_without_a_terminal(self):
+        # an update from inside the app: everything is installed but the optional FLAC headers
+        only_flac = ('#!/bin/sh\ncase "$*" in *libflac-dev*) exit 1 ;; esac\n'
+                     'echo "install ok installed"\n')
+        (self.stub / "dpkg-query").write_text(only_flac)
+        (self.stub / "dpkg-query").chmod(0o755)
+        (self.stub / "apt-cache").write_text("#!/bin/sh\nexit 0\n")
+        (self.stub / "apt-cache").chmod(0o755)
+        out, calls = self.run_script("install.sh", OPENFACE_PKG="apt")
+        self.assertFalse([c for c in calls if c.split()[:2] == ["sudo", "apt-get"]])
+        self.assertIn("FLAC recording needs libflac-dev", out)
 
     def test_missing_packages_on_fedora_and_opensuse(self):
         nothing = "#!/bin/sh\nexit 1\n"
         dnf = self.missing_packages("dnf", rpm=nothing)
         self.assertEqual(dnf[0][:3], ["sudo", "dnf", "install"])
-        for pkg in ("python3-pyside6", "pipewire-devel", "libusb1-devel", "pkgconf-pkg-config"):
+        for pkg in ("python3-pyside6", "pipewire-devel", "libusb1-devel", "pkgconf-pkg-config",
+                    "flac-devel"):
             self.assertIn(pkg, dnf[0])
         zypper = self.missing_packages("zypper", rpm=nothing)
         self.assertEqual(zypper[0][:3], ["sudo", "zypper", "install"])
