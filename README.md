@@ -299,7 +299,7 @@ the output pair set as **Main Out** and are not part of presets:
 *Phones* takes up to four headphone outputs. Talkback always goes to all of them; tick further
 outputs under *Talkback to* if others should hear it too.
 
-Plug in an **RME ARC USB** (into the computer, not the Digiface) and it works with the default
+Plug in an **RME ARC USB** (into the computer, not the interface: an ARC on a remote port such as the UFX+'s is read by the unit itself and never reaches the computer) and it works with the default
 TotalMix layout printed on it:
 
 - Rows 1 and 2: recall presets 1 to 8.
