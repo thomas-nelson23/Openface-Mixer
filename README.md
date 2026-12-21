@@ -140,6 +140,12 @@ on the HDSPe cards, with the familiar TotalMix workflow.
 
 ## Installation
 
+On Arch, CachyOS, Debian, Ubuntu, Fedora or openSUSE:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash
+```
+
 See [installation and requirements](docs/INSTALL.md) for dependencies, install and uninstall
 commands, and update options.
 

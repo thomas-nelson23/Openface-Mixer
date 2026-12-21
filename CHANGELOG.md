@@ -5,6 +5,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Install in one line** on Arch, CachyOS, Debian, Ubuntu, Fedora and openSUSE:
+  `curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash`.
+  `make install` now installs missing packages with apt, dnf and zypper as well as pacman
+  (PySide6 from pip on Ubuntu 24.04 and Debian 12).
 - **Desktop audio works right after an update,** before the app is opened: the engine now
   reads an older sinks.conf's playback sinks as stereo Desktop Audio devices under the same
   names, and says so in its log, instead of making no desktop devices at all (#82).
