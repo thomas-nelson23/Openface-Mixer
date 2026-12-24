@@ -116,10 +116,16 @@ ends. Nothing it does (a slow or full disk, a crash) can reach the engine or the
 - A track whose file name ends in `.flac` is encoded with libFLAC (level 5) in the writer
   thread, the others are WAV; one take can hold both. FLAC is a build option: the Makefile
   defines `HAVE_FLAC` when `pkg-config` finds `flac`, so a machine without the headers still
-  builds a recorder (an in-app update can't install packages). `--formats` prints what a build
-  writes, and the GUI offers FLAC only then.
-- The WAV headers are rewritten and the FLAC files flushed every second, so a take that is cut
-  off still opens. Files are created with `O_EXCL`: nothing is overwritten.
+  builds a recorder (an in-app update can't install packages), and builds it again when the
+  libFLAC version changes (`engine/.recorder-flac`). The library is loaded with `dlopen`, so one
+  that has gone takes only FLAC with it. `--formats` prints what can be written, and the GUI
+  offers FLAC only then.
+- Samples are scaled by 2^23, as PipeWire does the other way: the files hold the interface's own
+  24-bit samples.
+- Every file's header gets the length so far every second, so a take that is cut off still
+  opens. At the end every file is completed before the first is synced to disk, and an error
+  there becomes the reason in `stopped`. Files are created with `O_EXCL`: nothing is
+  overwritten.
 - It reports on stdout (`started RATE`, `status FRAMES BYTES LOST` twice a second,
   `stopped REASON FRAMES LOST`) and stops on `stop` or end of file on stdin (the GUI going
   away ends the take cleanly), on a signal, when a link disappears (unplugged, another

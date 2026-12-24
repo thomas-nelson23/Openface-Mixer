@@ -83,16 +83,21 @@ if [ -z "$DESTDIR" ] && ((${#pkgs[@]})); then
     for pkg in "${optional[@]}"; do
         has "$pkg" || wanted+=("$pkg")
     done
-    if ((${#wanted[@]})); then
-        if ((${#missing[@]})) || [ -t 0 ]; then
-            missing+=("${wanted[@]}")
-        else
-            echo "FLAC recording needs ${wanted[*]}: run 'make install' in a terminal to add it."
-        fi
-    fi
+    ask=
+    if ((${#missing[@]})) || [ -t 0 ]; then ask=1; fi
     if ((${#missing[@]})); then
         echo "Installing missing packages: ${missing[*]}"
         "${add[@]}" "${missing[@]}"
+    fi
+    # on its own, so that declining it, or a release without it, doesn't stop the install
+    if ((${#wanted[@]})); then
+        if [ -n "$ask" ]; then
+            echo "Installing ${wanted[*]}, for recording to FLAC (optional)"
+            "${add[@]}" "${wanted[@]}" ||
+                echo "Going on without ${wanted[*]}: recordings are WAV files."
+        else
+            echo "FLAC recording needs ${wanted[*]}: run 'make install' in a terminal to add it."
+        fi
     fi
     if [ -n "$pip_pyside" ]; then
         echo "This release has no PySide6 package: installing it for your user with pip…"

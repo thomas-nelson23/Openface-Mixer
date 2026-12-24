@@ -23,7 +23,7 @@ KINDS = ("in", "play")
 # The file formats, in menu order: key (ui.json's record_format, and the file's extension),
 # name, and what the menu says about it. WAV is the one every build of the recorder writes.
 FORMATS = (("wav", "WAV", "plays everywhere, up to 4 GB a file"),
-           ("flac", "FLAC", "lossless, about half the size"))
+           ("flac", "FLAC", "same audio in smaller files, no 4 GB limit"))
 
 # kind: "in" or "play"; pcm: the driver's PCM channels (one or two); name: the strip's name;
 # file: the file's name inside the take's folder

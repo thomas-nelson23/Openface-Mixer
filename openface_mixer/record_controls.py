@@ -72,13 +72,14 @@ class RecordControls(QObject):
     def refresh(self):
         base = self.base_dir()
         shown = recorder.short_path(base)
-        self.folder_btn.setText("Folder" if self._compact else self.folder_btn.fontMetrics()
-                                .elidedText(shown, Qt.ElideLeft, px(170)))
-        self.folder_btn.setToolTip(f"Recordings go to {shown} as "
-                                   f"{recorder.format_name(self.format())} files\nEvery take "
+        name = recorder.format_name(self.format())
+        where = "Folder" if self._compact else self.folder_btn.fontMetrics().elidedText(
+            shown, Qt.ElideLeft, px(170))
+        self.folder_btn.setText(f"{where} · {name}")
+        self.folder_btn.setToolTip(f"Recordings go to {shown} as {name} files\nEvery take "
                                    "gets a dated folder of its own inside it. Click to choose "
                                    "another folder or file format.")
-        self.folder_btn.setAccessibleName(f"Recordings folder: {shown}")
+        self.folder_btn.setAccessibleName(f"Recordings folder: {shown}, {name} files")
         self.button.setChecked(self.recording)
         self.button.setText("■  Stop" if self.recording else "●  Record")
         if self.recording:

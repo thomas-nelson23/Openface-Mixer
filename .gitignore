@@ -1,6 +1,7 @@
 # build output
 engine/openface-mixer-engine
 engine/openface-mixer-recorder
+engine/.recorder-flac
 *.o
 
 # python

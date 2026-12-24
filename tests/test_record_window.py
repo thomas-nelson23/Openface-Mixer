@@ -184,6 +184,7 @@ class RecordWindowTest(WindowCase):
         actions["FLAC"].trigger()
         self.assertEqual(config.load_ui()["record_format"], "flac")
         self.assertIn("FLAC", self.w.toast.text())
+        self.assertTrue(self.record.folder_btn.text().endswith(" · FLAC"))
         self.assertIn("FLAC", self.record.button.toolTip())
         self.assertTrue(self.format_actions()["FLAC"].isChecked())
         self.w.st["names"]["in:0"] = "Kick"
@@ -206,6 +207,8 @@ class RecordWindowTest(WindowCase):
         self.assertFalse(actions["FLAC"].isEnabled())
         self.assertIn("needs the FLAC library", actions["FLAC"].text())
         self.assertTrue(actions["WAV"].isChecked())
+        self.record.refresh()
+        self.assertTrue(self.record.folder_btn.text().endswith(" · WAV"))
         self.w.strips["in:0"].rec.click()
         self.assertTrue(self.record.plan(self.record.format())[0][0].file.endswith(".wav"))
 

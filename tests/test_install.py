@@ -263,12 +263,43 @@ class InstallTest(ScriptTest):
         nothing = "#!/bin/sh\nexit 1\n"
         calls = self.missing_packages("apt", **{"dpkg-query": nothing,
                                                 "apt-cache": "#!/bin/sh\nexit 0\n"})
-        self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][:3], ["sudo", "apt-get", "install"])
+        self.assertEqual(calls[1:], [["sudo", "apt-get", "install", "libflac-dev"]])
         for pkg in ("python3-pyside6.qtwidgets", "python3-pyside6.qtsvg",
-                    "libpipewire-0.3-dev", "libusb-1.0-0-dev", "pulseaudio-utils",
-                    "libflac-dev"):
+                    "libpipewire-0.3-dev", "libusb-1.0-0-dev", "pulseaudio-utils"):
             self.assertIn(pkg, calls[0])
+
+    def test_declining_the_flac_library_does_not_stop_the_install(self):
+        nothing = "#!/bin/sh\nexit 1\n"
+        declined = STUBS["sudo"].replace("case", 'case "$*" in *flac*) exit 1 ;; esac\ncase', 1)
+        calls = self.missing_packages("apt", **{"dpkg-query": nothing, "sudo": declined,
+                                                "apt-cache": "#!/bin/sh\nexit 0\n"})
+        self.assertEqual(calls[-1][3:], ["libflac-dev"])
+        self.assertTrue((self.home / ".local" / "bin" / "openface-mixer-recorder").exists())
+
+    def test_the_recorder_is_built_again_when_the_flac_library_changes(self):
+        tree = self.tmp / "tree"
+        (tree / "engine").mkdir(parents=True)
+        shutil.copy(REPO / "Makefile", tree)
+        shutil.copy(REPO / "engine" / "openface-mixer-recorder.c", tree / "engine")
+        cc = self.stub / "cc"
+        cc.write_text('#!/bin/sh\necho "$*" >> "$STUB/cc-log"\n: > engine/openface-mixer-recorder\n')
+        cc.chmod(0o755)
+        built = []
+        for version in ("", "", "1.4.3", "1.4.3", "1.5.0"):
+            pkg_config = self.stub / "pkg-config"
+            pkg_config.write_text('#!/bin/sh\ncase "$*" in "--modversion flac") '
+                                  f'[ -n "{version}" ] && echo "{version}" ;; esac\n')
+            pkg_config.chmod(0o755)
+            log = self.stub / "cc-log"
+            log.write_text("")
+            subprocess.run(["make", "engine/openface-mixer-recorder", f"CC={cc}"], cwd=tree,
+                           check=True, capture_output=True,
+                           env={**os.environ, "STUB": str(self.stub),
+                                "PATH": f"{self.stub}:{os.environ['PATH']}"})
+            built.append("flac" if "-DHAVE_FLAC" in log.read_text() else
+                         "wav" if log.read_text() else "kept")
+        self.assertEqual(built, ["wav", "kept", "flac", "kept", "flac"])
 
     def test_the_flac_library_alone_never_asks_for_a_password_without_a_terminal(self):
         # an update from inside the app: everything is installed but the optional FLAC headers
@@ -286,9 +317,9 @@ class InstallTest(ScriptTest):
         nothing = "#!/bin/sh\nexit 1\n"
         dnf = self.missing_packages("dnf", rpm=nothing)
         self.assertEqual(dnf[0][:3], ["sudo", "dnf", "install"])
-        for pkg in ("python3-pyside6", "pipewire-devel", "libusb1-devel", "pkgconf-pkg-config",
-                    "flac-devel"):
+        for pkg in ("python3-pyside6", "pipewire-devel", "libusb1-devel", "pkgconf-pkg-config"):
             self.assertIn(pkg, dnf[0])
+        self.assertEqual(dnf[1][3:], ["flac-devel"])
         zypper = self.missing_packages("zypper", rpm=nothing)
         self.assertEqual(zypper[0][:3], ["sudo", "zypper", "install"])
         self.assertIn("python%d%d-pyside6" % sys.version_info[:2], zypper[0])

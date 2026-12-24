@@ -12,25 +12,27 @@
  *
  * Channels are the driver's PCM channels, from 0 (PipeWire's capture_AUXn and monitor_AUXn).
  * DIR must exist; a file that is already there is never overwritten. A file's name chooses its
- * format: .flac is FLAC (lossless, about half the size, no 4 GB limit), anything else WAV. FLAC
- * needs a build with libFLAC (make finds it); `openface-mixer-recorder --formats` prints the
- * formats this build writes ("wav flac" or "wav").
+ * format: .flac is FLAC (lossless, smaller files, no 4 GB limit), anything else WAV. FLAC
+ * needs a build with libFLAC (make finds it) and the library itself; `openface-mixer-recorder
+ * --formats` prints the formats that can be written here ("wav flac" or "wav").
  *
  * It says what happens on stdout, one line each:
  *   missing in:3 play:0      these channels are not in PipeWire; nothing was recorded (exit 2)
  *   started RATE             the files are open and audio is being written
  *   status FRAMES BYTES LOST twice a second: frames per track, bytes on disk, frames left out
- *   stopped REASON FRAMES LOST   the files are complete (exit 0)
+ *   stopped REASON FRAMES LOST   the files are complete (exit 0), unless REASON is disk-full or
+ *                            write-error: then they hold what could still be written
  * REASON is user, disk-full, rate-changed, size-limit, write-error, device-gone or
  * pipewire-gone. It stops on SIGINT or SIGTERM and, with --stdin, when its standard input
  * closes or reads "stop": the GUI going away ends the take cleanly.
  *
  * The audio thread only copies samples into a ring buffer; a writer thread turns them into
- * 24-bit samples and writes (for FLAC, encodes) them. The WAV headers are brought up to date
- * and the FLAC files flushed every second, so a take that is cut off (power, kill -9) still
- * opens, short by at most that second.
+ * 24-bit samples and writes (for FLAC, encodes) them. Every file's header gets the length so far
+ * every second, so a take that is cut off (a crash, kill -9) still opens, short by at most
+ * about that second.
  */
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -82,8 +84,11 @@ struct track {
 	bool flac;
 #ifdef HAVE_FLAC
 	FLAC__StreamEncoder *encoder;
-	FILE *stream;                 /* the encoder's, on a copy of fd; the encoder closes it */
 #endif
+	uint32_t rate;
+	uint64_t flac_at, flac_bytes; /* where the encoder writes next, and the file's size */
+	uint64_t flac_frames;         /* in the file, without the block being filled */
+	int error;                    /* errno of the FLAC write that failed */
 };
 
 struct obj {
@@ -206,65 +211,136 @@ static bool wav_sizes(struct track *t, uint32_t rate)
 
 /* ---------- FLAC files ---------- */
 
+/* libFLAC is loaded when a take or --formats asks for it, not linked: should a system upgrade
+ * replace the version this was built with, WAV recording goes on and only FLAC is gone until the
+ * next build. */
 #ifdef HAVE_FLAC
+#define FLAC_CALLS(X) X(new) X(delete) X(set_channels) X(set_bits_per_sample) X(set_sample_rate) \
+	X(set_compression_level) X(init_stream) X(process_interleaved) X(finish)
+static struct {
+#define X(name) __typeof__(FLAC__stream_encoder_##name) *name;
+	FLAC_CALLS(X)
+#undef X
+} flac;
+
+static bool flac_load(void)
+{
+	static void *lib;
+	char name[32];
+	if (lib)
+		return true;
+	/* the library's own version number, as libtool makes it on Linux */
+	snprintf(name, sizeof(name), "libFLAC.so.%d", FLAC_API_VERSION_CURRENT - FLAC_API_VERSION_AGE);
+	void *found = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+	if (found == NULL)
+		return false;
+#define X(name) \
+	if ((*(void **)&flac.name = dlsym(found, "FLAC__stream_encoder_" #name)) == NULL) { \
+		dlclose(found); \
+		return false; \
+	}
+	FLAC_CALLS(X)
+#undef X
+	lib = found;
+	return true;
+}
+
+/* The encoder hands over whole blocks, so the file always ends with one, whenever the recorder
+ * is cut off. A block that doesn't fit is taken back out. */
+static FLAC__StreamEncoderWriteStatus flac_on_write(const FLAC__StreamEncoder *encoder,
+		const FLAC__byte buffer[], size_t bytes, uint32_t samples, uint32_t frame, void *data)
+{
+	struct track *t = data;
+	if (!write_all(t->fd, buffer, bytes)) {
+		t->error = errno;
+		if (ftruncate(t->fd, (off_t)t->flac_bytes) != 0)
+			fprintf(stderr, "openface-mixer-recorder: %s: %s\n", t->file, strerror(errno));
+		return FLAC__STREAM_ENCODER_WRITE_STATUS_FATAL_ERROR;
+	}
+	t->flac_at += bytes;
+	if (t->flac_at > t->flac_bytes)
+		t->flac_bytes = t->flac_at;
+	t->flac_frames += samples;
+	return FLAC__STREAM_ENCODER_WRITE_STATUS_OK;
+}
+
+/* The encoder goes back to the header at the end, for the length and the checksum. */
+static FLAC__StreamEncoderSeekStatus flac_on_seek(const FLAC__StreamEncoder *encoder,
+		FLAC__uint64 offset, void *data)
+{
+	struct track *t = data;
+	if (lseek(t->fd, (off_t)offset, SEEK_SET) < 0) {
+		t->error = errno;
+		return FLAC__STREAM_ENCODER_SEEK_STATUS_ERROR;
+	}
+	t->flac_at = offset;
+	return FLAC__STREAM_ENCODER_SEEK_STATUS_OK;
+}
+
+/* libFLAC takes no seek callback without this one. */
+static FLAC__StreamEncoderTellStatus flac_on_tell(const FLAC__StreamEncoder *encoder,
+		FLAC__uint64 *offset, void *data)
+{
+	*offset = ((const struct track *)data)->flac_at;
+	return FLAC__STREAM_ENCODER_TELL_STATUS_OK;
+}
+
 static bool flac_open(struct track *t, uint32_t rate)
 {
-	int copy = dup(t->fd);
-	t->stream = copy >= 0 ? fdopen(copy, "w+b") : NULL;
-	t->encoder = FLAC__stream_encoder_new();
-	if (t->stream == NULL || t->encoder == NULL) {
-		if (t->stream == NULL && copy >= 0)
-			close(copy);
+	t->encoder = flac.new();
+	if (t->encoder == NULL)
 		return false;
-	}
-	FLAC__stream_encoder_set_channels(t->encoder, (uint32_t)t->channels);
-	FLAC__stream_encoder_set_bits_per_sample(t->encoder, 24);
-	FLAC__stream_encoder_set_sample_rate(t->encoder, rate);
-	FLAC__stream_encoder_set_compression_level(t->encoder, FLAC_LEVEL);
-	if (FLAC__stream_encoder_init_FILE(t->encoder, t->stream, NULL, NULL) !=
-	    FLAC__STREAM_ENCODER_INIT_STATUS_OK) {
-		fclose(t->stream);
-		t->stream = NULL;
-		return false;
-	}
-	return true;
+	t->rate = rate;
+	flac.set_channels(t->encoder, (uint32_t)t->channels);
+	flac.set_bits_per_sample(t->encoder, 24);
+	flac.set_sample_rate(t->encoder, rate);
+	flac.set_compression_level(t->encoder, FLAC_LEVEL);
+	return flac.init_stream(t->encoder, flac_on_write, flac_on_seek, flac_on_tell, NULL, t) ==
+	       FLAC__STREAM_ENCODER_INIT_STATUS_OK;
 }
 
 static bool flac_write(struct track *t, const int32_t *samples, uint32_t frames)
 {
-	return FLAC__stream_encoder_process_interleaved(t->encoder, samples, frames);
+	return flac.process_interleaved(t->encoder, samples, frames);
 }
 
-/* What has been encoded so far reaches the file: all but the block the encoder is filling. */
-static void flac_flush(struct track *t)
+/* Writes the length so far into the header (the encoder does it only at the end), without which
+ * many programs refuse the file: STREAMINFO's sample rate (20 bits), channels - 1 (3), bits per
+ * sample - 1 (5) and length in frames (36), 18 bytes into the file. */
+static bool flac_length(struct track *t)
 {
-	if (t->stream)
-		fflush(t->stream);
+	uint64_t v = (uint64_t)t->rate << 44 | (uint64_t)(t->channels - 1) << 41 |
+		     (uint64_t)(24 - 1) << 36 | (t->flac_frames & 0xFFFFFFFFFull);
+	uint8_t h[8];
+	if (t->flac_frames == 0)
+		return true;            /* nothing yet, or the encoder never started */
+	for (int i = 0; i < 8; i++)
+		h[i] = (uint8_t)(v >> (56 - 8 * i));
+	return pwrite(t->fd, h, sizeof(h), 18) == (ssize_t)sizeof(h);
 }
 
-static uint64_t flac_size(const struct track *t)
-{
-	off_t at = t->stream ? ftello(t->stream) : 0;
-	return at > 0 ? (uint64_t)at : 0;
-}
-
-/* Writes the last block and the stream's length and checksum, and closes the encoder's file. */
-static void flac_close(struct track *t)
+/* Writes the last block and the stream's length and checksum. If that fails, the header gets the
+ * length of what did reach the file, so that much opens. */
+static bool flac_close(struct track *t)
 {
 	if (t->encoder == NULL)
-		return;
-	if (t->stream)
-		FLAC__stream_encoder_finish(t->encoder);
-	FLAC__stream_encoder_delete(t->encoder);
+		return true;
+	bool ok = flac.finish(t->encoder) && t->error == 0;
+	flac.delete(t->encoder);
 	t->encoder = NULL;
-	t->stream = NULL;
+	if (!ok) {
+		if (t->error == 0)
+			t->error = EIO;
+		flac_length(t);
+	}
+	return ok;
 }
 #else
+static bool flac_load(void) { return false; }
 static bool flac_open(struct track *t, uint32_t rate) { return false; }
 static bool flac_write(struct track *t, const int32_t *samples, uint32_t frames) { return false; }
-static void flac_flush(struct track *t) { }
-static uint64_t flac_size(const struct track *t) { return 0; }
-static void flac_close(struct track *t) { }
+static bool flac_length(struct track *t) { return true; }
+static bool flac_close(struct track *t) { return true; }
 #endif
 
 static bool open_files(struct rec *r, uint32_t rate)
@@ -299,24 +375,33 @@ static bool disk_low(const struct rec *r)
 	return statvfs(r->dir, &v) == 0 && (uint64_t)v.f_bavail * v.f_frsize < DISK_RESERVE;
 }
 
+/* The STOP_* reason for a write that failed with errno `error`. */
+static int write_failure(int error)
+{
+	return error == ENOSPC || error == EDQUOT ? STOP_DISK : STOP_WRITE;
+}
+
 /* Bytes on disk, all files. */
 static uint64_t total_bytes(const struct rec *r)
 {
 	uint64_t bytes = 0;
 	for (int i = 0; i < r->n_tracks; i++) {
 		const struct track *t = &r->tracks[i];
-		bytes += t->flac ? flac_size(t) : (uint64_t)WAV_HEADER + t->data_bytes;
+		bytes += t->flac ? t->flac_bytes : (uint64_t)WAV_HEADER + t->data_bytes;
 	}
 	return bytes;
 }
 
+/* PipeWire makes floats of the interface's 24-bit samples by dividing by 2^23; this is the way
+ * back, so a file holds the very samples the interface sent. */
 static inline int32_t sample24(float x)
 {
 	if (!(x > -1.0f))
 		x = -1.0f;              /* also catches NaN */
 	else if (x > 1.0f)
 		x = 1.0f;
-	return (int32_t)lrintf(x * 8388607.0f);
+	int32_t v = (int32_t)lrintf(x * 8388608.0f);
+	return v > 8388607 ? 8388607 : v;
 }
 
 static inline void put24(uint8_t *p, float x)
@@ -341,9 +426,8 @@ static int write_frames(struct rec *r, const float *in, uint32_t frames, uint8_t
 				for (int c = 0; c < t->channels; c++)
 					*s++ = sample24(frame[c]);
 			}
-			errno = 0;
 			if (!flac_write(t, (const int32_t *)out, frames))
-				return errno == ENOSPC || disk_low(r) ? STOP_DISK : STOP_WRITE;
+				return write_failure(t->error);
 			continue;
 		}
 		size_t bytes = (size_t)frames * (size_t)t->channels * 3;
@@ -356,11 +440,38 @@ static int write_frames(struct rec *r, const float *in, uint32_t frames, uint8_t
 				put24(p, frame[c]);
 		}
 		if (!write_all(t->fd, out, bytes))
-			return errno == ENOSPC ? STOP_DISK : STOP_WRITE;
+			return write_failure(errno);
 		t->data_bytes += (uint32_t)bytes;
 	}
 	r->frames += frames;
 	return STOP_NONE;
+}
+
+/* Completes every file, and only then waits for the disk: if the recorder is killed during that
+ * wait (the GUI gives it five seconds when it quits), no file is left unfinished. A failure here
+ * becomes the reason the take ended, so it is never reported as complete. */
+static void close_files(struct rec *r, uint32_t rate)
+{
+	int failure = STOP_NONE;
+	for (int i = 0; i < r->n_tracks; i++) {
+		struct track *t = &r->tracks[i];
+		if (t->fd < 0)
+			continue;
+		if (t->flac ? !flac_close(t) : rate && !wav_sizes(t, rate))
+			failure = write_failure(t->flac ? t->error : errno);
+	}
+	for (int i = 0; i < r->n_tracks; i++) {
+		struct track *t = &r->tracks[i];
+		if (t->fd < 0)
+			continue;
+		/* EINVAL and ENOTSUP: a file system that has no fsync */
+		if (fsync(t->fd) != 0 && errno != EINVAL && errno != ENOTSUP)
+			failure = write_failure(errno);
+		close(t->fd);
+	}
+	int reason = atomic_load(&r->stop);
+	if (failure != STOP_NONE && reason != STOP_DISK && reason != STOP_WRITE)
+		atomic_store(&r->stop, failure);
 }
 
 static void *writer_main(void *data)
@@ -414,7 +525,7 @@ static void *writer_main(void *data)
 			since_sizes = 0;
 			for (int i = 0; i < r->n_tracks; i++) {
 				if (r->tracks[i].flac)
-					flac_flush(&r->tracks[i]);
+					flac_length(&r->tracks[i]);
 				else
 					wav_sizes(&r->tracks[i], rate);
 			}
@@ -433,17 +544,7 @@ static void *writer_main(void *data)
 		struct timespec ts = { 0, 20 * 1000 * 1000 };
 		nanosleep(&ts, NULL);
 	}
-	for (int i = 0; i < r->n_tracks; i++) {
-		struct track *t = &r->tracks[i];
-		if (t->fd < 0)
-			continue;
-		if (t->flac)
-			flac_close(t);
-		else if (rate)
-			wav_sizes(t, rate);
-		fsync(t->fd);
-		close(t->fd);
-	}
+	close_files(r, rate);
 	free(in);
 	free(out);
 	return NULL;
@@ -741,10 +842,8 @@ static bool parse_track(struct rec *r, const char *arg)
 	t->fd = -1;
 	size_t len = strlen(file);
 	t->flac = len > 5 && strcasecmp(file + len - 5, ".flac") == 0;
-#ifndef HAVE_FLAC
-	if (t->flac)
-		return false;           /* this build has no FLAC encoder: see --formats */
-#endif
+	if (t->flac && !flac_load())
+		return false;           /* no FLAC encoder here: see --formats */
 	snprintf(t->file, sizeof(t->file), "%s", file);
 	r->n_channels += t->channels;
 	r->n_tracks++;
@@ -768,11 +867,7 @@ int main(int argc, char *argv[])
 	for (int i = 1; i < argc; i++) {
 		const char *value = i + 1 < argc ? argv[i + 1] : NULL;
 		if (strcmp(argv[i], "--formats") == 0) {
-#ifdef HAVE_FLAC
-			puts("wav flac");
-#else
-			puts("wav");
-#endif
+			puts(flac_load() ? "wav flac" : "wav");
 			return 0;
 		} else if (strcmp(argv[i], "--stdin") == 0) {
 			watch_stdin = true;

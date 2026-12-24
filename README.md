@@ -235,10 +235,10 @@ Openface records straight to files, without a DAW: one WAV or FLAC file per chan
   interface's sample rate. Nothing is ever overwritten.
 - **Folder:** the folder button in the top bar shows where takes go, `~/Music/Openface` to
   begin with. Click it to choose another folder, open it, or open the last take.
-- **File format:** WAV to begin with. Choose **FLAC** in the same menu for files about half
-  the size with exactly the same audio (lossless) and no 4 GB limit; the choice is remembered.
-  FLAC is offered when Openface was built with the FLAC library: `make install` in a terminal
-  adds it (the `flac` package on Arch, `libflac-dev` on Debian and Ubuntu, `flac-devel` on
+- **File format:** WAV to begin with. Choose **FLAC** in the same menu for smaller files
+  with exactly the same audio (lossless) and no 4 GB limit. The choice is remembered, and the
+  folder button shows it. FLAC is offered when Openface was built with the FLAC library:
+  `make install` in a terminal adds it (the `flac` package on Arch, `libflac-dev` on Debian and Ubuntu, `flac-devel` on
   Fedora and openSUSE).
 - **What is recorded:** inputs are recorded as they arrive at the interface, before the mixer:
   faders, mutes, pans and solo don't change the files. Playback channels are recorded as your
