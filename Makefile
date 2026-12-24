@@ -20,7 +20,7 @@ ENGINE_HDR = engine/backend.h engine/digiface_usb.h engine/fireface_fw.h engine/
 $(ENGINE): $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(ENGINE_SRC) $(PW_FLAGS) -lm
 
-$(RECORDER): engine/openface-mixer-recorder.c
+$(RECORDER): engine/openface-mixer-recorder.c engine/true_peak.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $< $(shell pkg-config --cflags --libs libpipewire-0.3) -lm
 
 test-routing: ## Test the engine's desktop routing on private PipeWire (needs PipeWire's JACK)
@@ -49,6 +49,8 @@ test: ## Run the unit tests (no audio hardware or display needed)
 	./tests/test_hdspe
 	$(CC) $(CFLAGS) -o tests/test_matrix_file tests/test_matrix_file.c engine/matrix_file.c -lm
 	./tests/test_matrix_file
+	$(CC) $(CFLAGS) -o tests/test_true_peak tests/test_true_peak.c -lm
+	./tests/test_true_peak
 	$(CC) $(CFLAGS) -pthread -o tests/test_engine_loop tests/test_engine_loop.c \
 		$(filter-out engine/openface-mixer-engine.c,$(ENGINE_SRC)) $(PW_FLAGS) -lm
 	./tests/test_engine_loop
@@ -65,7 +67,7 @@ uninstall: ## Remove the user install (keeps saved mixes)
 
 clean: ## Remove build output
 	rm -f $(ENGINE) $(RECORDER) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
-		tests/test_matrix_file tests/test_engine_loop
+		tests/test_matrix_file tests/test_true_peak tests/test_engine_loop
 	find . -name __pycache__ -prune -exec rm -rf {} +
 
 help: ## Show this help

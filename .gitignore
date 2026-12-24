@@ -18,5 +18,6 @@ tests/test_fireface_fw
 tests/test_fireface_usb
 tests/test_hdspe
 tests/test_matrix_file
+tests/test_true_peak
 tests/test_engine_loop
 tests/fake_interface

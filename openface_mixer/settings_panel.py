@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import hdspe, sinks, theme, updater
 from .config import (
-    PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_ui, load_update_prefs, save_ui,
+    METER_MODES, PEAK_HOLDS, UI_SCALES, load_meter_prefs, load_ui, load_update_prefs, save_ui,
 )
 from .devices import DEVICES, UFX_INPUT_DEVICES, connected, group_title
 from .hardware import (
@@ -1145,15 +1145,25 @@ class SettingsPanel(QWidget):
         # meter options, for this computer (ui.json), as in TotalMix's preferences
         self.meter_prefs = prefs = load_meter_prefs()
         row = 6
-        self.rms_box = None         # a device that reports no RMS: peak only, nothing to choose
-        if self.dev.meter_rms:
-            self.rms_box = QCheckBox("Show RMS level")
-            self.rms_box.setChecked(prefs["meter_rms"])
-            self.rms_box.setToolTip("Light each meter up to the average (RMS) level and dim it "
-                                    "above, up to the peak.")
-            self.rms_box.toggled.connect(lambda on: self._set_meters(meter_rms=on))
-            ml.addWidget(self.rms_box, row, 0, 1, 2)
-            row += 1
+        names = {"both": "Peak + RMS", "peak": "Peak", "rms": "RMS", "true": "True peak"}
+        about = {"both": "Peak + RMS: bright up to the average (RMS) level, dimmed above it up "
+                         "to the peak, as in TotalMix",
+                 "peak": "Peak: the highest sample",
+                 "rms": "RMS: the average level, closer to how loud it sounds",
+                 "true": "True peak: the highest level between the samples too (ITU-R BS.1770)"}
+        modes, mode = METER_MODES, prefs["meter_mode"]
+        if not self.dev.meter_rms:  # it reports no RMS
+            modes = ("peak", "true")
+            mode = mode if mode in modes else "peak"
+        # which rows can't show a mode, said where it is chosen
+        limits = ["Outputs show the sample peak in True peak: the interface mixes them itself, "
+                  "so the computer never has their audio."]
+        if self.dev.meter_rms and "out" not in self.dev.meter_rms:
+            limits.append("Outputs show the peak in RMS: this interface reports no RMS for them.")
+        self.mode_combo = self._meter_combo(
+            ml, row, "Meters show", "\n".join([about[k] for k in modes] + limits), modes, mode,
+            names.get, "meter_mode")
+        row += 1
         self.hold_combo = self._meter_combo(
             ml, row, "Peak hold", "How long the line above a meter stays at a peak", PEAK_HOLDS,
             prefs["peak_hold"], lambda v: f"{v:g} s", "peak_hold")
@@ -1161,7 +1171,7 @@ class SettingsPanel(QWidget):
         if self.dev.meter_overs:
             self.over_combo = self._meter_combo(
                 ml, row + 1, "Clip after", "Full-scale samples in a row that light a meter's "
-                "clip light", range(1, 11), prefs["over_samples"],
+                "clip light. At 1 sample, a true peak above 0 dB lights it too.", range(1, 11), prefs["over_samples"],
                 lambda v: "1 sample" if v == 1 else f"{v} samples", "over_samples")
         lay.addWidget(disp)
         lay.addWidget(meters)

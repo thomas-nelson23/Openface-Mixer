@@ -71,9 +71,13 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   (a strip it hides has its solo switched off). Layouts are saved per device.
 - **Meters like TotalMix:** the bright bar is the RMS level and the dimmer bar above it the
   peak, on interfaces that report RMS (Digiface, USB Firefaces, and HDSPe inputs and
-  playback; the FireWire Firefaces show peak only). On the View tab, *Show RMS level*
-  switches the RMS bar off, *Peak hold* sets how long the peak line stays, and on the HDSPe
-  cards *Clip after* sets how many full-scale samples in a row light the clip light. These are
+  playback; the FireWire Firefaces show peak only). On the View tab, *Meters show* chooses
+  between *Peak + RMS*, *Peak*, *RMS* and *True peak*; the number under the meter follows it.
+  True peak (ITU-R BS.1770) is worked out on the computer from the interface's PipeWire
+  channels while the window is open, for inputs and playback; outputs show the sample peak
+  there, because the interface mixes them itself. *Peak hold* sets how long the peak line stays, and on the HDSPe
+  cards *Clip after* sets how many full-scale samples in a row light the clip light (at 1, a true
+  peak above 0 dB lights it too). These are
   kept for this computer, for all devices.
 - **Solo like TotalMix:** solo-in-place, post fader, in the current submix only.
 - **Pan and stereo link like TotalMix:** a mono channel is 3 dB down on both sides at the

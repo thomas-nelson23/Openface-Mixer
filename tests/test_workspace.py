@@ -17,7 +17,7 @@ from openface_mixer.presets import (VERSION, WORKSPACE_FORMAT, export_workspace,
 from tests import test_mix_window
 from tests.test_pan_law import old_state, saved
 
-UI = {"meter_rms": False, "peak_hold": 3.0, "over_samples": 4,
+UI = {"meter_mode": "rms", "peak_hold": 3.0, "over_samples": 4,
       "arc_keys": ["dim"] + arc.DEFAULT_KEYS[1:]}
 
 

@@ -15,7 +15,7 @@ engine/                 C engine that drives the interface's DSP mixer. Builds t
   fireface_usb.c        Fireface 802, UCX II and UFX models over USB (Class Compliant): SysEx through the ALSA sequencer
   hdspe.c               HDSPe RayDAT/AIO/AIO Pro/AES backend: snd-hdspm/snd-hdspe Mixer control and meters
   shm_layout.h          shared-memory contract between engine and GUI. Keep in sync with engine.py
-  openface-mixer-recorder.c  the recorder, a program of its own: armed channels from PipeWire to WAV files
+  openface-mixer-recorder.c  the recorder, a program of its own: armed channels from PipeWire to WAV files; also the true-peak meter
 openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`)
   app.py                MainWindow: builds the UI and wires model ⇄ widgets ⇄ engine
   model.py              mixer state, fader taper, gain-matrix maths, fader groups (no Qt!)
