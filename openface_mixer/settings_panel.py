@@ -1171,7 +1171,7 @@ class SettingsPanel(QWidget):
         if self.dev.meter_overs:
             self.over_combo = self._meter_combo(
                 ml, row + 1, "Clip after", "Full-scale samples in a row that light a meter's "
-                "clip light", range(1, 11), prefs["over_samples"],
+                "clip light. At 1 sample, a true peak above 0 dB lights it too.", range(1, 11), prefs["over_samples"],
                 lambda v: "1 sample" if v == 1 else f"{v} samples", "over_samples")
         lay.addWidget(disp)
         lay.addWidget(meters)

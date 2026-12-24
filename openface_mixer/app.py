@@ -3052,10 +3052,19 @@ class MainWindow(QMainWindow):
         self.follow_true_peak()
 
     def follow_true_peak(self):
-        """True peaks are measured only while the meters show them and the window is shown."""
-        want = Meter.mode == "true" and self._shown and self._engine_up
-        self.true_peak.follow({kind: list(self.dev.pcm_channels(kind, self.mode))
-                               for kind in ("in", "play")} if want else None)
+        """True peaks are measured only while the meters show them and the window is shown, and
+        only for the channels that have a strip. The engine poll calls it too, so a change of
+        the strips is followed within half a second, however many it takes."""
+        channels = {}
+        if Meter.mode == "true" and self._shown and self._engine_up:
+            strips = list(self.strips.values())
+            if CONTROL_ROOM_VIEW not in self.st["hidden"]:
+                strips += self.control_playback_strips + self.control_capture_strips
+            for kind in ("in", "play"):
+                shown = {c for s in strips if s.kind == kind for c in s.channels}
+                channels[kind] = {n: c for n, c in enumerate(self.dev.pcm_channels(kind, self.mode))
+                                  if c in shown}
+        self.true_peak.follow(channels if any(channels.values()) else None)
 
     def update_meters(self):
         now = time.monotonic()

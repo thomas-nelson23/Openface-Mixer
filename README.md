@@ -76,7 +76,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   True peak (ITU-R BS.1770) is worked out on the computer from the interface's PipeWire
   channels while the window is open, for inputs and playback; outputs show the sample peak
   there, because the interface mixes them itself. *Peak hold* sets how long the peak line stays, and on the HDSPe
-  cards *Clip after* sets how many full-scale samples in a row light the clip light. These are
+  cards *Clip after* sets how many full-scale samples in a row light the clip light (at 1, a true
+  peak above 0 dB lights it too). These are
   kept for this computer, for all devices.
 - **Solo like TotalMix:** solo-in-place, post fader, in the current submix only.
 - **Pan and stereo link like TotalMix:** a mono channel is 3 dB down on both sides at the

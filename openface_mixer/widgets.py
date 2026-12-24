@@ -93,7 +93,8 @@ class Meter(QWidget):
             if p >= 0.999 and (overs is None or self.over_count <= 1
                                or overs[i] >= self.over_count):
                 self.clip[i] = True
-            if reading == "true peak" and s > 1.0:      # over between the samples
+            # over between the samples; "Clip after" several samples leaves it to the samples
+            if reading == "true peak" and s > 1.0 and (overs is None or self.over_count <= 1):
                 self.clip[i] = True
             self.max_peak = max(self.max_peak, s)
         if rms is not None:

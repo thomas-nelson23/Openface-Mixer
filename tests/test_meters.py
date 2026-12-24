@@ -74,6 +74,14 @@ class MeterTest(unittest.TestCase):
         self.assertAlmostEqual(shown[-1], 1.6)
         m.grab()
 
+    def test_clip_after_several_samples_holds_for_true_peak_too(self):
+        m = self.meter
+        self.Meter.mode, self.Meter.over_count = "true", 3
+        m.push([0.9, 1.0], 0.03, overs=[0, 2], true=[1.1, 1.1])
+        self.assertEqual(m.clip, [False, False])
+        m.push([1.0, 0.9], 0.03, overs=[3, 0], true=[1.1, 1.1])
+        self.assertEqual(m.clip, [True, False])
+
     def test_rms_still_shows_clipping(self):
         m, shown = self.meter, self.readouts()
         self.Meter.mode = "rms"

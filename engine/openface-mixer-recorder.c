@@ -31,7 +31,10 @@
  *   missing in:33            as above, but the other channels are metered all the same
  *   started RATE             audio is arriving
  *   levels L0 L1 ...         50 times a second: every channel's true peak since the last line
- *                            (linear, 1 = full scale), in the order of the --meter arguments
+ *                            (linear, 1 = full scale), in the order of the --meter arguments.
+ *                            It is the level at the interface: the volume PipeWire applies to
+ *                            the device is taken into account. A channel reads 0 for a moment
+ *                            after the start and after that volume changed
  *
  * The audio thread only copies samples into a ring buffer; a writer thread turns them into
  * 24-bit samples and writes them. The WAV headers are brought up to date every second, so
@@ -55,6 +58,8 @@
 
 #include <pipewire/filter.h>
 #include <pipewire/pipewire.h>
+#include <spa/param/props.h>
+#include <spa/pod/iter.h>
 #include <spa/utils/ringbuffer.h>
 
 #include "true_peak.h"
@@ -94,6 +99,16 @@ struct obj {
 	char name[160];
 };
 
+/* --meter: one of the interface's nodes, watched for the volume PipeWire applies to its audio */
+struct volume {
+	struct rec *rec;
+	bool playback;
+	struct pw_proxy *node;
+	struct spa_hook listener;
+	bool routes;                  /* its volume is set through the sound card's routes */
+	bool monitor;                 /* its monitor ports have the volume applied already */
+};
+
 struct rec {
 	struct pw_main_loop *loop;
 	struct pw_context *context;
@@ -109,6 +124,10 @@ struct rec {
 	int n_tracks, n_channels;
 	bool meter;                   /* --meter: levels on stdout, no files */
 	int n_links;                  /* channels that are in PipeWire (all of them for a take) */
+	struct volume volumes[2];     /* metering: the capture and the playback node */
+	_Atomic float gain[MAX_CHANNELS];     /* metering: from PipeWire's level to the interface's */
+	atomic_uint gain_serial;      /* counts the changes of gain */
+	atomic_uint quantum;          /* metering: frames in the last cycle */
 	void *ports[MAX_CHANNELS];
 	uint32_t in_port_id[MAX_CHANNELS], out_port_id[MAX_CHANNELS];
 	struct pw_proxy *links[MAX_CHANNELS];
@@ -357,6 +376,10 @@ static void *meter_main(void *data)
 	float *in = malloc(floats * sizeof(float));
 	float levels[MAX_CHANNELS] = { 0 };
 	bool started = false;
+	int oversample = 4;
+	unsigned int serial = 0;
+	unsigned long long lost = 0;
+	uint32_t settle = 0;            /* frames still to pass before levels count */
 
 	if (state == NULL || in == NULL)
 		request_stop(r, STOP_WRITE);
@@ -364,7 +387,24 @@ static void *meter_main(void *data)
 	while (state && in && !atomic_load(&r->writer_quit)) {
 		uint32_t index;
 		bool got = false;
-		while (spa_ringbuffer_get_read_index(&r->ring, &index) >= (int32_t)floats) {
+		uint32_t rate = atomic_load(&r->rate);
+		/* A jump in the signal that the interface never saw would read as a peak: from nothing
+		 * to audio at the start, to another volume, or over frames that were left out. */
+		uint32_t moment = rate / 20 + 2 * atomic_load(&r->quantum);
+		if (!started) {
+			oversample = tp_oversample(rate);
+			settle = moment;
+		}
+		if (serial != atomic_load(&r->gain_serial)) {
+			serial = atomic_load(&r->gain_serial);
+			settle = moment > settle ? moment : settle;
+			memset(levels, 0, sizeof(levels));
+		}
+		if (lost != atomic_load(&r->lost)) {
+			lost = atomic_load(&r->lost);
+			settle = r->ring_size / channels + moment;      /* all that waits, too */
+		}
+		while (rate && spa_ringbuffer_get_read_index(&r->ring, &index) >= (int32_t)floats) {
 			spa_ringbuffer_read_data(&r->ring, r->ring_data, r->ring_size * sizeof(float),
 						 (index & (r->ring_size - 1)) * sizeof(float),
 						 in, floats * sizeof(float));
@@ -373,8 +413,11 @@ static void *meter_main(void *data)
 				float block[TP_BLOCK];
 				for (uint32_t f = 0; f < TP_BLOCK; f++)
 					block[f] = in[f * channels + c];
-				levels[c] = fmaxf(levels[c], tp_block(&state[c], block));
+				float peak = tp_block(&state[c], block, oversample);
+				if (settle == 0)
+					levels[c] = fmaxf(levels[c], peak * atomic_load(&r->gain[c]));
 			}
+			settle -= settle < TP_BLOCK ? settle : TP_BLOCK;
 			got = true;
 		}
 		if (got && !started) {
@@ -414,6 +457,7 @@ static void on_process(void *data, struct spa_io_position *position)
 		in[c] = pw_filter_get_dsp_buffer(r->ports[c], frames);
 	if (!atomic_load_explicit(&r->capturing, memory_order_relaxed) || frames == 0)
 		return;
+	atomic_store_explicit(&r->quantum, frames, memory_order_relaxed);
 	uint32_t was = atomic_load_explicit(&r->rate, memory_order_relaxed);
 	if (was == 0) {
 		atomic_store(&r->rate, rate);
@@ -533,8 +577,95 @@ static int resolve(struct rec *r, bool report)
 	return missing;
 }
 
+/* ---------- the volume between PipeWire and the interface ---------- */
+
+/* The inputs come after the capture node's volume, and the playback device's monitor ports
+ * before the playback node's: neither is the level at the interface. Which of a node's volumes
+ * it applies follows PipeWire's audioconvert: with the sound card's routes the "soft" ones (the
+ * hardware does the rest), without (the Pro Audio profile) the channel volumes. */
+static void on_volume_param(void *data, int seq, uint32_t id, uint32_t index, uint32_t next,
+			    const struct spa_pod *param)
+{
+	struct volume *v = data;
+	struct rec *r = v->rec;
+	float master = 1.0f, volumes[MAX_CHANNELS];
+	uint32_t n = 0;
+	bool mute = false, changed = false;
+	const struct spa_pod_prop *prop;
+
+	if (id != SPA_PARAM_Props || param == NULL || !spa_pod_is_object(param))
+		return;
+	SPA_POD_OBJECT_FOREACH((const struct spa_pod_object *)param, prop) {
+		if (prop->key == SPA_PROP_volume)
+			spa_pod_get_float(&prop->value, &master);
+		else if (prop->key == (v->routes ? SPA_PROP_softMute : SPA_PROP_mute))
+			spa_pod_get_bool(&prop->value, &mute);
+		else if (prop->key == (v->routes ? SPA_PROP_softVolumes : SPA_PROP_channelVolumes))
+			n = spa_pod_copy_array(&prop->value, SPA_TYPE_Float, volumes, MAX_CHANNELS);
+	}
+	if (n == 0)
+		return;                 /* the node's other Props object */
+	for (int i = 0; i < r->n_tracks; i++) {
+		const struct track *t = &r->tracks[i];
+		if (t->playback != v->playback)
+			continue;
+		float gain = 1.0f;
+		if ((uint32_t)t->pcm[0] < n || n == 1)
+			gain = mute ? 0.0f : master * volumes[n == 1 ? 0 : t->pcm[0]];
+		if (v->playback)
+			gain = v->monitor ? 1.0f : gain;
+		else
+			gain = gain > 0.0f ? 1.0f / gain : 0.0f;
+		if (gain != atomic_load(&r->gain[t->first])) {
+			atomic_store(&r->gain[t->first], gain);
+			changed = true;
+		}
+	}
+	if (changed)
+		atomic_fetch_add(&r->gain_serial, 1);
+}
+
+static void on_volume_info(void *data, const struct pw_node_info *info)
+{
+	struct volume *v = data;
+	const char *s;
+	if (!(info->change_mask & PW_NODE_CHANGE_MASK_PROPS) || info->props == NULL)
+		return;
+	if ((s = spa_dict_lookup(info->props, "device.routes")) != NULL)
+		v->routes = atoi(s) > 0;
+	if ((s = spa_dict_lookup(info->props, "monitor.channel-volumes")) != NULL)
+		v->monitor = spa_atob(s);
+}
+
+static const struct pw_node_events volume_events = {
+	PW_VERSION_NODE_EVENTS,
+	.info = on_volume_info,         /* comes before the first param */
+	.param = on_volume_param,
+};
+
+static void watch_volumes(struct rec *r)
+{
+	for (int i = 0; i < 2; i++) {
+		struct volume *v = &r->volumes[i];
+		struct obj *node = find_node(r, i ? r->playback_node : r->capture_node);
+		uint32_t ids[] = { SPA_PARAM_Props };
+		if (node == NULL)
+			continue;
+		v->rec = r;
+		v->playback = i == 1;
+		v->node = pw_registry_bind(r->registry, node->id, PW_TYPE_INTERFACE_Node,
+					   PW_VERSION_NODE, 0);
+		if (v->node == NULL)
+			continue;
+		pw_proxy_add_object_listener(v->node, &v->listener, &volume_events, v);
+		pw_node_subscribe_params((struct pw_node *)v->node, ids, 1);
+	}
+}
+
 static void make_links(struct rec *r)
 {
+	if (r->meter)
+		watch_volumes(r);
 	r->n_links = 0;
 	for (int ch = 0; ch < r->n_channels; ch++) {
 		if (r->out_port_id[ch] == 0)
@@ -772,6 +903,8 @@ int main(int argc, char *argv[])
 	if (r.n_tracks == 0 || (!r.meter && (r.dir == NULL || access(r.dir, W_OK | X_OK) != 0)))
 		return usage();
 
+	for (int ch = 0; ch < r.n_channels; ch++)
+		atomic_init(&r.gain[ch], 1.0f);
 	r.ring_size = 1;
 	while (r.ring_size < (r.meter ? METER_FRAMES : RING_FRAMES) * (uint32_t)r.n_channels)
 		r.ring_size <<= 1;

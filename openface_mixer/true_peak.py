@@ -13,16 +13,28 @@ FRESH_S = 0.5                   # levels older than this are no longer shown
 RETRY_MS = (3000, 30000)        # wait before starting again: the first time, and at most
 
 
+def ranges(numbers):
+    """[(first, last), ...] of the runs in sorted numbers."""
+    runs = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], n)
+        else:
+            runs.append((n, n))
+    return runs
+
+
 def arguments(nodes, channels):
     """(program arguments, [(kind, channel), ...] in the order of a "levels" line) for
-    channels {"in": [...], "play": [...]}, the interface's channels in the driver's order. A
-    kind whose PipeWire node isn't there is left out."""
+    channels {"in": {driver's channel: channel, ...}, "play": {...}}. A kind whose PipeWire
+    node isn't there is left out."""
     args, order = ["--stdin"], []
     for kind, node in (("in", "capture"), ("play", "playback")):
         if nodes.get(node) and channels[kind]:
-            args += [f"--{node}-node", nodes[node],
-                     "--meter", f"{kind}:0-{len(channels[kind]) - 1}"]
-            order += [(kind, c) for c in channels[kind]]
+            args += [f"--{node}-node", nodes[node]]
+            for first, last in ranges(sorted(channels[kind])):
+                args += ["--meter", f"{kind}:{first}-{last}"]
+            order += [(kind, channels[kind][n]) for n in sorted(channels[kind])]
     return args, order
 
 
@@ -35,7 +47,7 @@ class TruePeak(QObject):
     def __init__(self, dev, parent=None):
         super().__init__(parent)
         self.dev = dev
-        self.channels = None            # what is wanted: {"in": [...], "play": [...]} or None
+        self.channels = None            # what is wanted, as for arguments(), or None
         self.process = None
         self._told = False
         self._reset()
@@ -130,7 +142,7 @@ class TruePeak(QObject):
             self._wait = RETRY_MS[0]
         elif event[0] == "missing" and self.channels is not None:
             self._missing = {(kind, self.channels[kind][n]) for kind, n in event[1]
-                             if n < len(self.channels[kind])}
+                             if n in self.channels[kind]}
             if self._missing:
                 self._tell("PipeWire has no port for some channels (it "
                            "has them all in the interface's Pro Audio profile)")

@@ -205,6 +205,59 @@ class RecorderAudioTest(unittest.TestCase):
         self.assertEqual(self.lines_until(process, "stopped")[-1][1], "user")
         self.assertEqual(process.wait(timeout=5), 0)
 
+    def test_metering_that_starts_in_the_middle_of_a_signal_reads_no_peak_above_it(self):
+        self.interface("alsa_input.fake", "capture", 62)
+        for _ in range(3):
+            process = self.meter("--meter", "in:0-61")
+            highest = [0.0] * 62
+            for _ in range(20):                 # from the first line on
+                levels = self.lines_until(process, "levels")[-1][1:]
+                highest = [max(a, float(b)) for a, b in zip(highest, levels)]
+            for got, port in zip(highest, range(62)):
+                self.assertAlmostEqual(got, (port + 1) / 64, places=3)
+            process.stdin.close()
+            process.wait(timeout=5)
+
+    def pw(self, *args):
+        return subprocess.run(args, env=self.env, check=True, capture_output=True, text=True,
+                              timeout=10).stdout
+
+    def device(self, name, media_class, direction):
+        """A PipeWire device with a volume, as a sound card's node has (the fake has none)."""
+        self.pw("pw-cli", "create-node", "adapter",
+                f"{{ factory.name=support.null-audio-sink node.name={name} "
+                f"media.class={media_class} audio.channels=2 audio.position=[AUX0 AUX1] "
+                f"object.linger=true node.param.PortConfig={{ direction={direction} mode=dsp "
+                "monitor=true format={ mediaType=audio mediaSubtype=raw format=F32P rate=48000 "
+                "channels=2 position=[AUX0 AUX1] } } }")
+        self.addCleanup(self.pw, "pw-cli", "destroy", name)
+
+    def wait_for_level(self, process, want):
+        """The levels until the first is `want`; none on the way may be above old and new."""
+        deadline, seen = time.monotonic() + 10, []
+        while time.monotonic() < deadline:
+            seen.append(float(self.lines_until(process, "levels")[-1][1]))
+            if abs(seen[-1] - want) < 0.001:
+                return seen
+        self.fail(f"not {want}: {seen[-10:]}")
+
+    @unittest.skipUnless(shutil.which("pw-cli") and shutil.which("pw-link"), "needs pw-cli")
+    def test_playback_is_metered_after_the_devices_volume(self):
+        self.interface("player", "out", 32)     # the last port plays 0.5
+        self.device("alsa_output.fake", "Audio/Sink", "Input")
+        deadline = time.monotonic() + 10
+        while "alsa_output.fake:playback_AUX0" not in self.pw("pw-link", "-i"):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.pw("pw-link", "player:out_AUX31", "alsa_output.fake:playback_AUX0")
+        process = self.meter("--meter", "play:0-1")
+        self.wait_for_level(process, 0.5)
+        for props, want in (("{ channelVolumes: [ 0.1, 1.0 ] }", 0.05),
+                            ("{ mute: true }", 0.0),
+                            ("{ mute: false, channelVolumes: [ 1.0, 1.0 ] }", 0.5)):
+            self.pw("pw-cli", "set-param", "alsa_output.fake", "Props", props)
+            self.assertLessEqual(max(self.wait_for_level(process, want)), 0.501)
+
     def test_metering_goes_on_without_the_channels_that_are_missing(self):
         self.interface("alsa_input.fake", "capture", 2)
         process = self.meter("--meter", "in:0-2", "--meter", "play:0-0")

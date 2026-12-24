@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from openface_mixer import engine, recorder
+from openface_mixer.model import CONTROL_ROOM_VIEW
 from tests.test_controls import WindowCase
 
 NODES = {"capture": "alsa_input.test", "playback": "alsa_output.test"}
@@ -82,6 +83,33 @@ class TruePeakWindowTest(WindowCase):
         self.assertIsNone(self.true.process)
         self.assertEqual(self.meter.levels[0], 0.0)
         self.wait(lambda: process.state() == process.ProcessState.NotRunning, "it stays")
+
+    def test_only_the_channels_that_have_a_strip_are_measured(self):
+        self.choose("true")
+        pcm = list(self.w.dev.pcm_channels("in", 1))
+        self.assertEqual(self.true.channels["in"], dict(enumerate(pcm)))
+        self.addCleanup(self.w.channels_shown)
+        self.addCleanup(self.w.st["hidden_strips"].remove, "in:2")
+        self.w.st["hidden_strips"].append("in:2")
+        self.w.channels_shown()
+        self.w.follow_true_peak()               # as the engine poll does
+        gone = set(pcm) - set(self.true.channels["in"].values())
+        self.assertEqual(gone, {2, 3} if self.w.st["stereo"]["in"][1] else {2})
+        self.wait(lambda: len((self.tmp / "args").read_text().splitlines()) == 2, "not restarted")
+        self.assertIn("--meter in:0-1 --meter in:", (self.tmp / "args").read_text())
+        self.w.st["hidden"].append(CONTROL_ROOM_VIEW)
+        self.addCleanup(self.w.st["hidden"].remove, CONTROL_ROOM_VIEW)
+        self.w.follow_true_peak()
+        self.assertNotIn(2, self.true.channels["in"].values())
+
+    def test_arguments_name_the_runs_of_channels(self):
+        from openface_mixer import true_peak
+        channels = {"in": {0: 0, 1: 1, 4: 6}, "play": {3: 3}}
+        self.assertEqual(true_peak.arguments(NODES, channels), (
+            ["--stdin", "--capture-node", "alsa_input.test", "--meter", "in:0-1", "--meter",
+             "in:4-4", "--playback-node", "alsa_output.test", "--meter", "play:3-3"],
+            [("in", 0), ("in", 1), ("in", 6), ("play", 3)]))
+        self.assertEqual(true_peak.arguments({"playback": "x"}, channels)[1], [("play", 3)])
 
     def test_it_stops_with_the_window_and_comes_back(self):
         self.choose("true")
