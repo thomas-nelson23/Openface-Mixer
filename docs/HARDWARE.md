@@ -332,6 +332,9 @@ Checked on a unit (firmware 36, issue #90), which showed that:
 - The DSP takes about 200 register writes every 20 ms and drops the rest without a word, far
   fewer than its MIDI port accepts. The engine sends at most 160 every 20 ms, on every interface
   that uses this backend.
+- Even sent slowly, about 1 message in 5000 is lost, always the first of a group sent together
+  (measured by cupakm with his own mixer). Each group the engine sends starts with the last
+  keep-alive (register `0x3f00`) once more, which cut the loss there to 1 group in 133,000.
 - Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
   each a 15-bit two's complement number. `0x4000` is therefore −0.5, and `0xf000` is unity with
   the phase inverted.

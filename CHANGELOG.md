@@ -18,6 +18,8 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   - A linked input pair is stereo in the unit too, as in TotalMix: its compressor, expander and
     Auto Level act on both channels together, so the stereo image stays put. Gain, 48V, level,
     Hi-Z and Autoset of a linked pair are shared; unlink the pair to set each side on its own.
+  - Each batch of settings starts with a harmless keep-alive, because the unit now and then drops
+    the first message of a batch. Also for the 802 and the UFX models over USB.
 - **After an update the engine uses the new version's settings right away,** even before the
   window is opened: the installer writes each saved mix's engine files again.
 - **No loud first start.** On every interface except the Digiface USB, a new mix starts with all
