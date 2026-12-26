@@ -12,7 +12,7 @@ all: engine ## Build everything (just the engine; the GUI is plain Python)
 engine: $(ENGINE) $(RECORDER) ## Build the C mixer engine and the recorder
 
 ENGINE_SRC = engine/openface-mixer-engine.c engine/backend_digiface.c engine/digiface_usb.c \
-	     engine/fireface_fw.c engine/fireface_usb.c engine/hdspe.c engine/matrix_file.c
+	     engine/fireface_fw.c engine/fireface_usb.c engine/babyface_pro.c engine/hdspe.c engine/matrix_file.c
 ENGINE_HDR = engine/backend.h engine/digiface_usb.h engine/fireface_fw.h engine/fireface_usb.h \
 	     engine/hdspe.h engine/matrix_file.h \
 	     engine/shm_layout.h
@@ -32,7 +32,7 @@ test-desktop-audio: ## Test desktop sink/source routing on private PipeWire
 run: engine ## Run the GUI from the source tree (starts the local engine build if none is running)
 	python3 -m openface_mixer
 
-run-engine: engine ## Run the engine in the foreground (stop the systemd service first; DEVICE=ff802|ufxfw|ff802usb|ucx2|ufx|ufx2|ufx3|ufxplus|ff800|ff400|raydat|aio|aiopro|aes)
+run-engine: engine ## Run the engine in the foreground (stop the systemd service first; DEVICE=babyfacepro|ff802|ufxfw|ff802usb|ucx2|ufx|ufx2|ufx3|ufxplus|ff800|ff400|raydat|aio|aiopro|aes)
 	./$(ENGINE) --device $(or $(DEVICE),digiface)
 
 test: ## Run the unit tests (no audio hardware or display needed)
@@ -47,6 +47,8 @@ test: ## Run the unit tests (no audio hardware or display needed)
 	./tests/test_fireface_usb
 	$(CC) $(CFLAGS) -o tests/test_hdspe tests/test_hdspe.c engine/hdspe.c -lm
 	./tests/test_hdspe
+	$(CC) $(CFLAGS) -o tests/test_babyface_pro tests/test_babyface_pro.c -lm
+	./tests/test_babyface_pro
 	$(CC) $(CFLAGS) -o tests/test_matrix_file tests/test_matrix_file.c engine/matrix_file.c -lm
 	./tests/test_matrix_file
 	$(CC) $(CFLAGS) -pthread -o tests/test_engine_loop tests/test_engine_loop.c \
@@ -65,7 +67,7 @@ uninstall: ## Remove the user install (keeps saved mixes)
 
 clean: ## Remove build output
 	rm -f $(ENGINE) $(RECORDER) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
-		tests/test_matrix_file tests/test_engine_loop
+		tests/test_matrix_file tests/test_engine_loop tests/test_babyface_pro
 	find . -name __pycache__ -prune -exec rm -rf {} +
 
 help: ## Show this help

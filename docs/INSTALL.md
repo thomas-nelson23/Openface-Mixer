@@ -29,7 +29,7 @@ before `bash` puts the checkout somewhere else.
 - PipeWire with WirePlumber for PipeWire's rate and buffer settings. The hardware mixer works
   without it (under JACK alone, for example).
 - Python 3.10+ with PySide6.
-- libusb 1.0 and udev rules for the Digiface and FireWire access (installed by `make install`).
+- libusb 1.0 and udev rules for the Digiface, Babyface Pro hardware meters and FireWire access (installed by `make install`).
 - Build tools: a C compiler, `pkg-config`, and the libpipewire development headers.
 - `amixer` (alsa-utils) and `pactl` (libpulse).
 

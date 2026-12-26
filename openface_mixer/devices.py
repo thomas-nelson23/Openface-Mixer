@@ -8,7 +8,7 @@ import re
 import struct
 from pathlib import Path
 
-from . import fireface400, fireface800, fireface802, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
+from . import fireface400, fireface800, fireface802, hardware, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
 from .hardware import DIGIFACE_CARD, Hardware
 from .model import N_SRC, chan_label as digiface_chan_label, pair_label as digiface_pair_label
 
@@ -120,6 +120,41 @@ class Device:
     def fx(self):
         """The interface's TotalMix FX effects (fx.Model), or None if it has none."""
         return None
+
+
+class BabyfacePro(Device):
+    key = "babyfacepro"
+    name = "RME Babyface Pro / Pro FS"
+    bus = "USB"
+    phones_pairs = (1,)
+    meter_rms = ("in", "play", "out")
+
+    def present(self):
+        for path in hardware.ASOUND_CARDS.parent.glob("card*/usbid"):
+            try:
+                if path.read_text().strip().lower() == "2a39:3fb0":
+                    return True
+            except OSError:
+                continue
+        try:
+            return "]: BabyfacePro -" in hardware.ASOUND_CARDS.read_text()
+        except OSError:
+            return False
+
+    def missing_hint(self):
+        return "Use Class Compliant mode or install snd-usb-babyface-pro for proprietary mode."
+
+    def channels(self, kind, mode):
+        return list(range(4 + 8 // mode))
+
+    def chan_label(self, kind, c, mode):
+        if c >= 4:
+            return f"ADAT {c - 3}"
+        group = "PH" if kind != "in" and c >= 2 else "AN"
+        return f"{group} {c + 1}"
+
+    def pair_label(self, kind, c, mode):
+        return f"{self.chan_label(kind, c, mode)}/{self.chan_label(kind, c + 1, mode).split()[1]}"
 
 
 class Digiface(Device):
@@ -480,7 +515,7 @@ class HDSPeCard(Device):
 
 
 DEVICES = {d.key: d for d in (
-    Digiface(), Fireface802(), Fireface802USB(), FirefaceUCX2(), FirefaceUFX(),
+    Digiface(), BabyfacePro(), Fireface802(), Fireface802USB(), FirefaceUCX2(), FirefaceUFX(),
     FirefaceUFXFireWire(), FirefaceUFX2(), FirefaceUFX3(), FirefaceUFXPlus(),
     Fireface800(), Fireface400(),
     HDSPeCard(hdspe.MODELS["raydat"], "RME HDSPe RayDAT"),

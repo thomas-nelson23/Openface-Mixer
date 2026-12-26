@@ -20,3 +20,4 @@ tests/test_hdspe
 tests/test_matrix_file
 tests/test_engine_loop
 tests/fake_interface
+tests/test_babyface_pro

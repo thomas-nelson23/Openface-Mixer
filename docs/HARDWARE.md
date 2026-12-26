@@ -1,6 +1,6 @@
 # Hardware notes
 
-Openface Mixer supports the RME Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
+Openface Mixer supports the RME Babyface Pro and Pro FS, Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
 (FireWire and USB), UCX II, UFX II, UFX III and UFX+ (USB), Fireface 800 and 400 (FireWire), and HDSPe
 RayDAT (PCIe), and reads
 the RME ARC USB remote.
@@ -8,6 +8,66 @@ the RME ARC USB remote.
 Openface Mixer controls the interface's hardware mixer. Desktop Audio can optionally expose
 multiple separately named playback endpoints in PipeWire. Each endpoint can use Stereo, Quad,
 5.1, 6.0 Front, 7.1 or Cube and maps its speaker pairs to hardware playback pairs.
+
+# RME Babyface Pro and Pro FS
+
+Choose the **Pro Audio** profile in PipeWire to expose all PCM channels. Outputs 1/2
+are the main analog pair, 3/4 are phones and the remaining pairs are optical. The mixer
+shows eight ADAT channels at single speed, four at double speed and two at quad speed.
+The engine reads the active PCM rate from ALSA and retains the last rate while idle.
+
+## Mixer controls (`babyfacepro`)
+
+Both Pro models share a profile and have four analog inputs before ADAT. The engine
+validates ALSA control names, indices and ranges before applying the mix. A fresh mix
+starts with all outputs off and routes playback to matching outputs. Resetting the mix
+preserves the output levels. Check monitoring levels before starting the engine, which replaces existing
+routes and master levels.
+
+- In Class Compliant mode (`2a39:3fb0`), the [Linux USB audio mixer driver](https://github.com/torvalds/linux/blob/master/sound/usb/mixer_quirks.c)
+  exposes 288 individual sends and 12 output masters. Linear unity is 32768.
+- In proprietary mode (`2a39:3fc0`), the [TuxMix driver](https://github.com/ismail-bahloul/TuxMix)
+  `snd-usb-babyface-pro` (layout checked with 0.2.16) exposes 14 sources per output
+  pair and six paired masters. Analog inputs pan independently. Keep playback and
+  optical sources stereo because the driver only accepts left-to-left and right-to-right
+  sends for those pairs. Use Class Compliant mode for arbitrary mono cross-routing.
+
+### Front panel wheel
+
+In proprietary mode, the Linux driver reports wheel changes through ALSA. With
+Openface running, including in the system tray, **OUT** moves the selected main,
+phones or optical output fader. **MIX** changes the selected mono analog input
+or stereo optical send into that output. Select the corresponding output submix
+in Openface to see its input faders. The wheel centres the send. Linked analog
+inputs and split optical inputs cannot represent those MIX controls directly.
+**IN** changes preamp gain, which is independent of the submix faders.
+
+### Hardware meters
+
+In proprietary mode the engine reads peak and RMS levels for inputs, playback and
+outputs every 10 ms while the GUI is watching. The driver keeps control of the audio
+stream. Class Compliant mode does not provide this meter endpoint.
+
+The [TuxMix meter protocol notes](https://github.com/ismail-bahloul/TuxMix/blob/main/tuxmix-core/src/babyface_meters.rs)
+describe USB interface 1, bulk IN endpoint `0x85`. Each 480-byte packet has 40 little-endian
+64-bit powers followed by 40 little-endian 32-bit peaks. Slots 0–11, 12–23 and 26–37
+map to the three mixer rows. RMS amplitude is `sqrt(power / 2^55)`. Peak amplitude is the peak word with its four low flag bits cleared,
+divided by 2^27.
+
+The installer includes `70-rme-babyface-pro.rules`. To enable meters directly from a checkout, run the following commands.
+
+```sh
+sudo install -Dm644 packaging/70-rme-babyface-pro.rules /etc/udev/rules.d/70-rme-babyface-pro.rules
+sudo udevadm control --reload
+sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 --attr-match=idProduct=3fc0
+```
+
+Only one program can claim the meter interface at a time. The engine retries automatically
+if USB access becomes available and keeps the ALSA mixer running in the meantime.
+
+Preamp settings, EQ and
+front-panel changes are outside the mixer sync. Changes made with other controllers
+are not reflected in Openface and may be replaced when a fader changes or the engine reconnects.
 
 # RME Digiface USB
 
@@ -1000,7 +1060,6 @@ effects* / *Paste effects* to reuse settings.
 | HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Not implemented yet; the MADI FX also has no Linux mixer driver |
 | Fireface 802 FS | Its Class Compliant mixer protocol is only partially documented |
 | Fireface UCX (original) | Its FireWire mic channel DSP protocol isn't documented for Linux |
-| Babyface Pro FS | The kernel exposes its mixer but no meters; a candidate for later |
-| Babyface, Babyface Pro, Fireface UC | No Linux access to their mixers |
+| Babyface, Fireface UC | No Linux access to their mixers |
 | HDSP 9632/9652, Multiface, Digiface (PCI), RPM | The older `snd-hdsp` driver: firmware loading and a different mixer; the RPM has no mixer |
 | Digiface Dante, AVB and Ravenna interfaces | Network audio with no Linux control path |

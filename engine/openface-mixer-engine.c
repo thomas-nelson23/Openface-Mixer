@@ -18,7 +18,7 @@
  *
  * Options:
  *   --device KEY    digiface (default), ff802, ufxfw, ff802usb, ucx2, ufx, ufx2, ufx3, ufxplus, ff800,
- *                   ff400, raydat, aio, aiopro or aes
+ *                   ff400, babyfacepro, raydat, aio, aiopro or aes
  *   --no-sink       do not create PipeWire nodes
  *   --no-autolink   legacy test option; do not link PipeWire nodes
  */
@@ -2345,6 +2345,7 @@ int main(int argc, char *argv[])
 		&ofm_backend_ufx, &ofm_backend_ufx2, &ofm_backend_ufx3, &ofm_backend_ufxplus,
 		&ofm_backend_ff800, &ofm_backend_ff400, &ofm_backend_raydat, &ofm_backend_aio,
 		&ofm_backend_aiopro, &ofm_backend_aes,
+		&ofm_backend_babyfacepro,
 	};
 	d.be = &ofm_backend_digiface;
 	for (int i = 1; i < argc; i++) {

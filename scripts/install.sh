@@ -112,7 +112,7 @@ SH
 chmod 755 "$DESTDIR$PREFIX/bin/openface-mixer"
 
 if [ -n "$DESTDIR" ]; then
-    install -Dm644 -t "$DESTDIR$PREFIX/lib/udev/rules.d" packaging/70-rme-digiface.rules packaging/70-rme-fireface.rules
+    install -Dm644 -t "$DESTDIR$PREFIX/lib/udev/rules.d" packaging/70-rme-{digiface,babyface-pro,fireface}.rules
     # the GUI's Updates section then leaves updating to the package manager
     echo package > "$DESTDIR$SHARE/install-source"
     exit 0
@@ -133,6 +133,18 @@ if ! cmp -s packaging/70-rme-digiface.rules "$RULE"; then
         sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 || true
     else
         echo "  skipped: hardware mixing stays unavailable until the rule is installed"
+    fi
+fi
+
+# --- The Babyface Pro driver leaves USB interface 1 available for meters.
+RULE=/etc/udev/rules.d/70-rme-babyface-pro.rules
+if ! cmp -s packaging/70-rme-babyface-pro.rules "$RULE"; then
+    echo "Installing $RULE for Babyface Pro and Pro FS hardware meters (needs sudo)…"
+    if sudo install -Dm644 packaging/70-rme-babyface-pro.rules "$RULE"; then
+        sudo udevadm control --reload || true
+        sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 --attr-match=idProduct=3fc0 || true
+    else
+        echo "  skipped: Babyface Pro hardware meters need USB access"
     fi
 fi
 

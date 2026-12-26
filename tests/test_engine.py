@@ -37,9 +37,9 @@ class SharedMemoryTest(unittest.TestCase):
                           engine.OFF_PEAK_OUT, engine.OFF_DEV_CONFIG, engine.OFF_DEV_CMD,
                           engine.OFF_RMS_SRC, engine.OFF_RMS_OUT, engine.OFF_OVER_SRC,
                           engine.OFF_OVER_OUT, engine.OFF_PW, engine.OFF_CAPTURE_GAIN,
-                          engine.OFF_DESKTOP_LINKS, engine.SHM_SIZE),
+                          engine.OFF_DESKTOP_LINKS, engine.OFF_PANEL, engine.OFF_PANEL_ACK, engine.SHM_SIZE),
                          (64, 70752, 71128, 71880, 72256, 72260, 88644, 89396, 89772, 90524,
-                          90900, 90916, 91668, 91700))
+                          90900, 90916, 91668, 91700, 91772, 91844))
         # the meter extras, in this order after the command slots
         self.assertEqual(re.findall(r"^\tfloat (\w+)\[", LAYOUT, re.M)[-4:],
                          ["rms_src", "rms_out", "over_src", "over_out"])
@@ -66,6 +66,28 @@ class SharedMemoryTest(unittest.TestCase):
         # nothing else in the header is the GUI's to write
         self.assertEqual(e.header()[:engine.HDR_GUI_HEARTBEAT],
                          (engine.SHM_MAGIC, engine.SHM_VERSION) + (0,) * 11)
+
+    def test_panel_edits_are_per_control(self):
+        from array import array
+        e = self.segment()
+        e.dev = DEVICES["babyfacepro"]
+        self.assertTrue(e.attach())
+        struct.pack_into("<I", e.m, 4 * engine.HDR_HW_STATE, engine.HW_STATES.index("active"))
+        struct.pack_into("<2I", e.m, engine.OFF_PANEL, 0x1008d, 0x20000)
+        changes = e.panel_changes()
+        self.assertEqual(changes, {0: 0x1008d, 1: 0x20000})
+        gains = array("f", [0.0] * (engine.N_SRC * engine.N_OUT))
+        out = array("f", [0.0] * engine.N_OUT)
+        out[0] = out[1] = 1.0
+        e.write_matrix(gains, out)
+        self.assertEqual(e.panel_changes(), {1: 0x20000})
+        # A newer turn during the GUI refresh must still be pending after
+        # publishing the matrix computed from the previous event.
+        changes = e.panel_changes()
+        struct.pack_into("<I", e.m, engine.OFF_PANEL + 4, 0x3008c)
+        gains[0] = 0.1
+        e.write_matrix(gains, out, panel=changes)
+        self.assertEqual(e.panel_changes(), {1: 0x3008c})
 
     def test_pipewire_block(self):
         """The engine's PipeWire status, and the GUI's word that has it read sinks.conf."""

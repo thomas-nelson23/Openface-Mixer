@@ -23,7 +23,7 @@
 #define OFM_SHM_MAGIC   0x584d464fu /* "OFMX" in little-endian byte order */
 #define OFM_N_DEV_CMD 4096                  /* device setting command slots (802/UFX/UCX II effects) */
 
-#define OFM_SHM_VERSION 17
+#define OFM_SHM_VERSION 18
 #define OFM_DESKTOP_PLAY_WORDS ((OFM_N_PLAY + 63) / 64)
 #define OFM_DESKTOP_CAPTURE_WORDS ((OFM_N_IN * 2 + 31) / 32)
 
@@ -45,7 +45,7 @@ struct ofm_shm {
 	uint32_t sink_linked;    /* legacy: 1 while every desktop sink/source (pw_nodes) is linked */
 	uint32_t dev_status;     /* device status word (Fireface 802: sync status register;
 	                          * Fireface 800: first status quadlet) */
-	uint32_t dev_status2;    /* Fireface 800: second status quadlet */
+	uint32_t dev_status2;    /* Fireface 800: second status quadlet. Babyface Pro: meter errno */
 	uint32_t gui_heartbeat;  /* written by the GUI: incremented each time it reads the meters.
 	                          * While it stands still nobody is looking, and the engine reads
 	                          * the device's meters at its idle rate */
@@ -91,6 +91,12 @@ struct ofm_shm {
 	/* Confirmed hardware links: playback PCM pair; capture device gain-slot identity. */
 	uint32_t desktop_play_link[OFM_DESKTOP_PLAY_WORDS];
 	uint32_t desktop_capture_link[OFM_DESKTOP_CAPTURE_WORDS];
+
+	/* Babyface Pro panel: AN, PH, Opt rows, each master followed by the
+	 * five MIX inputs. Engine publishes (serial << 16 | raw), GUI echoes
+	 * the word after updating the matrix. Zero means no pending change. */
+	_Atomic uint32_t panel[3][6];
+	_Atomic uint32_t panel_ack[3][6];
 };
 
 #endif
