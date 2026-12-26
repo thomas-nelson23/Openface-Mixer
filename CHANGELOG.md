@@ -24,8 +24,12 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   row, and the recordings folder, running time and **Record** (Ctrl+R) in the top bar. Every
   take gets a dated folder of its own inside the recordings folder (`~/Music/Openface` unless
   you choose another), with one 24-bit WAV file per armed strip, named after the strip: mono
-  for a mono strip, stereo for a linked pair. Inputs are recorded before the mixer, playback
-  channels as programs play them. See [Recording](README.md#recording). (#77)
+  for a mono strip, stereo for a linked pair. Inputs are recorded before the mixer, bit for
+  bit, and playback channels as programs play them. See [Recording](README.md#recording). (#77)
+- **Record to FLAC:** the recordings folder's menu in the top bar has a file format choice,
+  WAV or FLAC. FLAC files hold exactly the same audio in less space and have no 4 GB
+  limit. The folder button shows the format. It needs the FLAC library when Openface is built: `make install` in a terminal
+  adds it; without it the choice is greyed out and recording stays WAV. (#77)
 - **Install in one line** on Arch, CachyOS, Debian, Ubuntu, Fedora and openSUSE:
   `curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash`.
   `make install` now installs missing packages with apt, dnf and zypper as well as pacman

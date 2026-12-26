@@ -2,7 +2,7 @@
 the take's folder, and the command line and status lines of openface-mixer-recorder (the
 program that does the recording, engine/openface-mixer-recorder.c). No Qt.
 
-A take is one WAV file per armed strip, mono or stereo as the strip is, 24 bit at the
+A take is one WAV or FLAC file per armed strip, mono or stereo as the strip is, 24 bit at the
 interface's sample rate, in a new folder of its own inside the recordings folder. Inputs are
 recorded as they arrive, before the mixer (faders, mutes and pans don't change the files);
 playback channels as programs play them. The mix outputs can't be recorded: the interface
@@ -10,6 +10,7 @@ mixes them itself and doesn't send them back to the computer.
 """
 import re
 import shutil
+import subprocess
 from collections import namedtuple
 from pathlib import Path
 
@@ -19,9 +20,13 @@ from .model import strip_channels, strip_key
 BINARY = "openface-mixer-recorder"
 DEFAULT_DIR = Path.home() / "Music" / "Openface"
 KINDS = ("in", "play")
+# The file formats, in menu order: key (ui.json's record_format, and the file's extension),
+# name, and what the menu says about it. WAV is the one every build of the recorder writes.
+FORMATS = (("wav", "WAV", "plays everywhere, up to 4 GB a file"),
+           ("flac", "FLAC", "same audio in smaller files, no 4 GB limit"))
 
 # kind: "in" or "play"; pcm: the driver's PCM channels (one or two); name: the strip's name;
-# file: the WAV file's name inside the take's folder
+# file: the file's name inside the take's folder
 Track = namedtuple("Track", "key kind pcm name file")
 
 STOP_TEXT = {
@@ -48,14 +53,15 @@ def set_armed(st, key, on):
 
 
 def file_name(name):
-    """A strip's name as a file name (without .wav): nothing a file system refuses, never
+    """A strip's name as a file name (without its extension): nothing a file system refuses, never
     hidden, never empty."""
     name = re.sub(r'[\x00-\x1f/\\:*?"<>|]+', "-", name).strip(" .")
     return name[:80].rstrip(" .") or "Track"
 
 
-def file_names(names):
-    """A file name for each strip name, in order; strips with the same name get " 2", " 3"."""
+def file_names(names, fmt="wav"):
+    """A file name for each strip name, in order; strips with the same name get " 2", " 3".
+    fmt ("wav" or "flac") is the extension."""
     used, files = set(), []
     for name in names:
         base = file_name(name)
@@ -64,18 +70,18 @@ def file_names(names):
             n += 1
             candidate = f"{base} {n}"
         used.add(candidate.lower())
-        files.append(candidate + ".wav")
+        files.append(f"{candidate}.{fmt}")
     return files
 
 
-def tracks(st, dev, mode, label, shown=lambda kind, c: True):
+def tracks(st, dev, mode, label, shown=lambda kind, c: True, fmt="wav"):
     """(tracks, unavailable): the take's tracks, inputs first, in strip order, and the names of
     armed strips that can't be recorded at this sample rate (the driver doesn't stream them).
 
     mode is the speed mode (1/2/4); label(kind, c, pair) gives a strip's shown name. A strip
     armed on a channel that has since become the right half of a linked pair is left out: its
     pair's strip decides. So is a strip that is hidden (shown(kind, c) false): what is recorded
-    is what shows its R lit."""
+    is what shows its R lit. fmt is the files' format."""
     found, unavailable = [], []
     for kind in KINDS:
         present = dev.channels(kind, mode)
@@ -92,7 +98,7 @@ def tracks(st, dev, mode, label, shown=lambda kind, c: True):
                               name))
             else:
                 unavailable.append(name)
-    files = file_names([t[3] for t in found])
+    files = file_names([t[3] for t in found], fmt)
     return [Track(*t, f) for t, f in zip(found, files)], unavailable
 
 
@@ -111,6 +117,36 @@ def record_dir(ui):
     """The recordings folder from ui.json's dict."""
     path = ui.get("record_dir")
     return Path(path) if isinstance(path, str) and path else DEFAULT_DIR
+
+
+_formats = {}
+
+
+def formats(program=None):
+    """The formats this build of the recorder writes, e.g. ("wav", "flac"): what it prints for
+    --formats, asked once. A recorder that can't be asked writes WAV."""
+    program = program or binary()
+    if program is None:
+        return ("wav",)
+    if program not in _formats:
+        try:
+            out = subprocess.run([program, "--formats"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=5).stdout.split()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            out = []
+        known = [key for key, _name, _note in FORMATS if key in out]
+        _formats[program] = tuple(known) if "wav" in known else ("wav",)
+    return _formats[program]
+
+
+def record_format(ui, available=("wav", "flac")):
+    """The format from ui.json's dict: the chosen one if this recorder writes it, else WAV."""
+    fmt = ui.get("record_format")
+    return fmt if isinstance(fmt, str) and fmt in available and fmt != "wav" else "wav"
+
+
+def format_name(fmt):
+    return next((name for key, name, _note in FORMATS if key == fmt), fmt.upper())
 
 
 def short_path(path):

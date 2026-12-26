@@ -36,8 +36,12 @@ sys.exit(sys.version_info < (3, 10))' 2>/dev/null
 }
 rpm_has() { rpm -q --whatprovides "$1" &>/dev/null; }
 pip_pyside=
+# optional: FLAC recording. Without it the recorder is built for WAV alone, so an update from
+# inside the app (no terminal, so no sudo) never fails for want of it.
+optional=()
 case "$PKG" in
     pacman)
+        optional=(flac)
         pkgs=(pyside6 qt6-svg libpipewire libusb alsa-utils libpulse gcc pkgconf make)
         has() { pacman -Qq "$1" &>/dev/null; }
         add=(sudo pacman -S --needed) ;;
@@ -50,11 +54,13 @@ case "$PKG" in
             pkgs+=(python3-pip libxcb-cursor0)
             pip_pyside=1
         fi
+        optional=(libflac-dev)
         has() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
         add=(sudo apt-get install) ;;
     dnf)
         pkgs=(python3-pyside6 qt6-qtsvg pipewire-devel libusb1-devel alsa-utils pulseaudio-utils
               gcc make pkgconf-pkg-config)
+        optional=(flac-devel)
         has() { rpm_has "$1"; }
         add=(sudo dnf install) ;;
     zypper) # openSUSE names PySide6 after the Python version: python313-pyside6
@@ -62,6 +68,7 @@ case "$PKG" in
              echo python3)
         pkgs=("$py-pyside6" pipewire-devel libusb-1_0-devel alsa-utils pulseaudio-utils gcc make
               pkgconf-pkg-config)
+        optional=(flac-devel)
         has() { rpm_has "$1"; }
         add=(sudo zypper install) ;;
     none) pkgs=() ;;
@@ -72,9 +79,25 @@ if [ -z "$DESTDIR" ] && ((${#pkgs[@]})); then
     for pkg in "${pkgs[@]}"; do
         has "$pkg" || missing+=("$pkg")
     done
+    wanted=()
+    for pkg in "${optional[@]}"; do
+        has "$pkg" || wanted+=("$pkg")
+    done
+    ask=
+    if ((${#missing[@]})) || [ -t 0 ]; then ask=1; fi
     if ((${#missing[@]})); then
         echo "Installing missing packages: ${missing[*]}"
         "${add[@]}" "${missing[@]}"
+    fi
+    # on its own, so that declining it, or a release without it, doesn't stop the install
+    if ((${#wanted[@]})); then
+        if [ -n "$ask" ]; then
+            echo "Installing ${wanted[*]}, for recording to FLAC (optional)"
+            "${add[@]}" "${wanted[@]}" ||
+                echo "Going on without ${wanted[*]}: recordings are WAV files."
+        else
+            echo "FLAC recording needs ${wanted[*]}: run 'make install' in a terminal to add it."
+        fi
     fi
     if [ -n "$pip_pyside" ]; then
         echo "This release has no PySide6 package: installing it for your user with pip…"

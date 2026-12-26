@@ -20,8 +20,20 @@ ENGINE_HDR = engine/backend.h engine/digiface_usb.h engine/fireface_fw.h engine/
 $(ENGINE): $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(ENGINE_SRC) $(PW_FLAGS) -lm
 
-$(RECORDER): engine/openface-mixer-recorder.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $< $(shell pkg-config --cflags --libs libpipewire-0.3) -lm
+# The recorder writes FLAC as well as WAV when libFLAC's headers are there; without them it is
+# built for WAV alone (`openface-mixer-recorder --formats` says which). It loads the library when
+# it needs it, so only the headers' flags are used. FLAC_STAMP holds the libFLAC version of the
+# last build and changes only with it: installing or upgrading libFLAC rebuilds the recorder.
+FLAC_VERSION := $(or $(shell pkg-config --modversion flac 2>/dev/null),none)
+FLAC_FLAGS = $(if $(filter none,$(FLAC_VERSION)),,-DHAVE_FLAC $(shell pkg-config --cflags flac))
+FLAC_STAMP = engine/.recorder-flac
+
+.PHONY: FORCE
+$(FLAC_STAMP): FORCE
+	@[ "$$(cat $@ 2>/dev/null)" = "$(FLAC_VERSION)" ] || echo "$(FLAC_VERSION)" > $@
+
+$(RECORDER): engine/openface-mixer-recorder.c $(FLAC_STAMP)
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $< $(shell pkg-config --cflags --libs libpipewire-0.3) $(FLAC_FLAGS) -ldl -lm
 
 test-routing: ## Test the engine's desktop routing on private PipeWire (needs PipeWire's JACK)
 	CC="$(CC)" python3 tests/run_routing_test.py
@@ -64,7 +76,7 @@ uninstall: ## Remove the user install (keeps saved mixes)
 	./scripts/uninstall.sh
 
 clean: ## Remove build output
-	rm -f $(ENGINE) $(RECORDER) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
+	rm -f $(ENGINE) $(RECORDER) $(FLAC_STAMP) tests/test_digiface_usb tests/test_fireface_fw tests/test_fireface_usb tests/test_hdspe \
 		tests/test_matrix_file tests/test_engine_loop
 	find . -name __pycache__ -prune -exec rm -rf {} +
 
