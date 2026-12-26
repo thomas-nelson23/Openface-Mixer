@@ -656,6 +656,21 @@ static int status(void *h, struct ofm_shm *s, bool *reset)
 	return 0;
 }
 
+/* A setting sent with others right behind it. The unit now and then drops the first message of
+ * such a group (about 1 in 5000, issue #90, measured on a UCX II), so a group starts with the
+ * last keep-alive once more, which costs nothing if it is the one lost. With room for only one
+ * message, that one goes alone. */
+static int send_setting(struct ff802usb *f, uint32_t word, bool *primed)
+{
+	if (!*primed && f->budget >= 2 * FF802USB_MSG_LEN) {
+		int r = write_reg(f, (uint32_t)FF802USB_REG_SERIAL << 16 | ((f->serial - 1) & 0xf));
+		if (r < 0)
+			return r;
+	}
+	*primed = true;
+	return write_reg(f, word);
+}
+
 static int sync_mix(void *h, struct ofm_shm *s, bool full)
 {
 	struct ff802usb *f = h;
@@ -665,7 +680,7 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 	if (full)
 		forget_sent(f);
 	long budget = f->budget = ffusb_port.room(f);
-	bool room = true;
+	bool room = true, primed = false;
 
 	/* the mix first, it's what is heard; then the channel settings */
 	int n_src = m->n_src_in + m->n_out;
@@ -679,13 +694,13 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 				routes++;
 			if (g == f->sent_gain[o][k] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 				continue;
-			if ((r = write_reg(f, g)) < 0)
+			if ((r = send_setting(f, g, &primed)) < 0)
 				return r;
 			f->sent_gain[o][k] = g;
 		}
 		uint32_t v = (uint16_t)ff802_out_vol(s->out_gain[o]);
 		if (v != f->sent_vol[o] && (room = room && f->budget >= FF802USB_MSG_LEN)) {
-			if ((r = write_reg(f, ffusb_vol_cmd(m, o, (int16_t)v))) < 0)
+			if ((r = send_setting(f, ffusb_vol_cmd(m, o, (int16_t)v), &primed)) < 0)
 				return r;
 			f->sent_vol[o] = v;
 		}
@@ -694,7 +709,7 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 		uint32_t c = s->dev_cmd[i];
 		if (c == 0 || c == f->sent_cmd[i] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 			continue;
-		if ((r = write_reg(f, c)) < 0)
+		if ((r = send_setting(f, c, &primed)) < 0)
 			return r;
 		f->sent_cmd[i] = c;
 		if (((c >> 16) & 0x7fff) == m->clock_reg) {

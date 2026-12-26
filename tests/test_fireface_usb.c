@@ -50,16 +50,23 @@ static struct {
 static int n_sent;
 static long port_room;         /* what the MIDI output buffer can take */
 static int port_err;           /* what every write answers (0 = sent) */
+static bool keepalives_apart;  /* count keep-alives in n_primers, not in sent[] */
+static int n_primers;          /* keep-alives counted apart */
 
 static int fake_write(struct ff802usb *f, const uint8_t *msg, size_t len)
 {
 	if (port_err)
 		return port_err;
+	uint32_t word = 0;
+	for (int i = 0; len == FF802USB_MSG_LEN && i < 5; i++)
+		word |= (uint32_t)msg[6 + i] << (7 * i);
+	if (keepalives_apart && msg[5] == 0 && (word >> 16 & 0x7fff) == FF802USB_REG_SERIAL) {
+		n_primers++;
+		return 0;
+	}
 	if (n_sent < MAX_SENT) {
 		sent[n_sent].subid = msg[5];
-		sent[n_sent].word = 0;
-		for (int i = 0; len == FF802USB_MSG_LEN && i < 5; i++)
-			sent[n_sent].word |= (uint32_t)msg[6 + i] << (7 * i);
+		sent[n_sent].word = word;
 	}
 	n_sent++;
 	return 0;
@@ -79,8 +86,12 @@ static int send_all(const struct ofm_backend *be, void *h, struct ofm_shm *s, bo
 	port_room = per_tick * FF802USB_MSG_LEN + FF802USB_MSG_LEN - 1;
 	for (int before = -1; n_sent != before && calls < MAX_SENT; calls++, full = false) {
 		before = n_sent;
+		int primers = n_primers;
 		check("sync", be->sync(h, s, full), 0);
-		check("no more than the buffer takes", n_sent - before <= per_tick, 1);
+		check("no more than the buffer takes",
+		      n_sent - before + n_primers - primers <= per_tick, 1);
+		check("a group starts with a keep-alive when there is room for it",
+		      n_primers - primers, n_sent > before && per_tick > 1);
 	}
 	check("the send comes to an end", calls < MAX_SENT, 1);
 	return calls;
@@ -107,10 +118,12 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 
 	/* the first sync after open: every crosspoint, each output's volume after its crosspoints,
 	 * then the settings in slot order. The unit can't be asked what it has. */
-	n_sent = 0;
+	keepalives_apart = true;
+	n_sent = n_primers = 0;
 	port_room = 1 << 20;
 	check("first sync", be->sync(h, &s, true), 0);
 	check("everything sent", n_sent, full);
+	check("after one keep-alive first (issue #90)", n_primers, 1);
 	check("first: input 1 to output 1, off", sent[0].word,
 	      ff802_parity(ffusb_mix_cmd(m, 0, 0, 0.0f)));
 	check("playback 1 to output 1", sent[m->n_src_in].word,
@@ -132,9 +145,9 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	}
 
 	/* nothing changed: nothing is sent */
-	n_sent = 0;
+	n_sent = n_primers = 0;
 	check("idle sync", be->sync(h, &s, false), 0);
-	check("idle sync is silent", n_sent, 0);
+	check("idle sync is silent", n_sent + n_primers, 0);
 
 	/* a changed gain, a changed setting: just those */
 	s.gain[1][2] = 1.0f;
@@ -172,7 +185,8 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 		n_sent = 0;
 		int calls = send_all(be, h, &s, true, per_tick);
 		check("the whole resend", n_sent, full);
-		check("ticks it took", calls, (full + per_tick - 1) / per_tick + 1);
+		int each = per_tick > 1 ? per_tick - 1 : 1;     /* a keep-alive takes one place */
+		check("ticks it took", calls, (full + each - 1) / each + 1);
 		for (int i = 0; i < full && i < n_sent; i++)
 			if (sent[i].word != whole[i]) {
 				check("same messages in the same order", sent[i].word, whole[i]);
@@ -182,8 +196,9 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	/* no room at all: nothing goes out, nothing is lost */
 	n_sent = 0;
 	port_room = FF802USB_MSG_LEN - 1;
+	n_primers = 0;
 	check("full buffer", be->sync(h, &s, true), 0);
-	check("nothing sent into a full buffer", n_sent, 0);
+	check("nothing sent into a full buffer", n_sent + n_primers, 0);
 	check("then everything", (send_all(be, h, &s, false, 500), n_sent), full);
 	/* a change during a resend goes out in its place, not ahead of what waits before it */
 	n_sent = 0;
@@ -195,6 +210,7 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	check("the changed setting in its slot", sent[full - 3].word, ff802_parity(0x3d200002));
 
 	/* the meter read asks for the levels and sends the keep-alive, counting 0 to 15 */
+	keepalives_apart = false;
 	n_sent = 0;
 	for (int i = 0; i < 17; i++)
 		check("no levels have come", be->meters(h, &s), -ETIMEDOUT);
@@ -203,6 +219,15 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	check("then the keep-alive", sent[1].word, ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16));
 	check("counting up", sent[31].word, ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16 | 15));
 	check("and around", sent[33].word, ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16));
+	/* the keep-alive ahead of a group is the last one again */
+	n_sent = 0;
+	s.dev_cmd[7] = 0x00410125;
+	check("a change after the meter reads", be->sync(h, &s, false), 0);
+	check("a keep-alive and the change", n_sent, 2);
+	check("the last keep-alive once more", sent[0].word,
+	      ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16 | 0));
+	check("then the change", sent[1].word, ff802_parity(0x00410125));
+	s.dev_cmd[7] = 0x00410123;
 	be->destroy(h);
 }
 

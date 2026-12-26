@@ -190,6 +190,12 @@ units=$(systemctl --user list-units --plain --no-legend 'openface-mixer-engine*'
 if systemctl --user --quiet is-enabled "$DIGIFACE" 2>/dev/null; then
     units="$units $DIGIFACE"
 fi
+# An engine that starts before the window reads matrix.bin and sinks.conf as the old version
+# wrote them: write them again from each saved mix, the way this version does.
+PYTHONPATH="$SHARE${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+from openface_mixer.config import refresh_engine_files
+refresh_engine_files()
+' || true
 # Also stops engines started by hand or by the GUI without systemd. Process names are cut to
 # 15 characters, so the full name would never match.
 pkill -u "$(id -u)" -x openface-mixer- 2>/dev/null || true
