@@ -335,6 +335,12 @@ Checked on a unit (firmware 36, issue #90), which showed that:
 - Even sent slowly, about 1 message in 5000 is lost, always the first of a group sent together
   (measured by cupakm with his own mixer). Each group the engine sends starts with the last
   keep-alive (register `0x3f00`) once more, which cut the loss there to 1 group in 133,000.
+- What is still lost is caught afterwards: 1 s after the last setting the engine asks for a
+  register dump, compares every setting it sent since the last check with what the unit reports,
+  and sends again what differs. The mixer gains are not in the dump, so they are sent once more
+  unchecked, and so is a setting the dump doesn't contain. After a resend it checks once more,
+  and on a third check it only logs what still differs (all USB models; measured only on the
+  UCX II).
 - Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
   each a 15-bit two's complement number. `0x4000` is therefore −0.5, and `0xf000` is unity with
   the phase inverted.
