@@ -5,6 +5,20 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Fireface UCX II, after a test on a real unit** (#90, thanks to cupakm):
+  - Settings no longer get lost at connect. They were sent faster than the unit takes them, so an
+    output could stay muted or keep its old volume. The Fireface 802 over USB and the UFX models
+    over USB are sent to at the same slower rate.
+  - A level of exactly half (as **Mono** makes of every stereo playback) no longer inverts the
+    phase. This was also wrong for the 802 and the original UFX over USB.
+  - Settings on one side of an input pair that is stereo in the unit no longer get lost.
+  - Phase invert works, in the mixes (not in recordings).
+  - The Room EQ delay is as long as it says; it was ten times too short.
+  - The expander threshold stops at -99.0 dB, the lowest the unit takes.
+- **No loud first start.** On every interface except the Digiface USB, a new mix starts with all
+  outputs off and says so, instead of opening them all at 0 dB. **Reset mix** keeps the levels
+  and mutes of the outputs there. A Digiface starts as before: its driver has it at 0 dB already.
+- A gain typed in the channel settings keeps its decimals.
 - **Recording:** record straight from Openface, without a DAW. **Rec** in the top bar shows the
   recorder: an **R** button on every input and playback strip to arm it, **Arm all** for each
   row, and the recordings folder, running time and **Record** (Ctrl+R) in the top bar. Every
@@ -197,6 +211,16 @@ people who have one can try them. Please try the points for your interface and
   counting without "left out" in the message at the end, and that unplugging the interface mid-
   take ends it with files that open. On the RayDAT and the AIO, whose driver orders its channels
   differently from the mixer, please check AES and S/PDIF as well as ADAT.
+- Every interface except the Digiface: a first start, without a saved mix, leaves every output
+  silent until its fader is raised.
+
+**Fireface UCX II, 802 and UFX models over USB**
+
+- After connecting, and after recalling a very different preset, every output volume, mute and
+  setting is as the window shows it.
+- UCX II: phase invert on an input and on an output, the Room EQ delay, and different EQ on the two
+  channels of an input pair that was stereo in the unit, after an engine restart.
+- 802 and UFX: a stereo playback in Mono keeps its phase.
 
 **Fireface 802**
 

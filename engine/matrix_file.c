@@ -133,12 +133,12 @@ int ofm_matrix_load(struct ofm_shm *s, const char *path)
 	return 0;
 }
 
-void ofm_matrix_default(struct ofm_shm *s)
+void ofm_matrix_default(struct ofm_shm *s, bool outputs_off)
 {
 	memset(s->gain, 0, sizeof(s->gain));
 	for (int o = 0; o < OFM_N_OUT; o++) {
 		s->gain[o][OFM_N_IN + o] = 1.0f;
-		s->out_gain[o] = 1.0f;
+		s->out_gain[o] = outputs_off ? 0.0f : 1.0f;
 	}
 	s->dev_config = 0;
 	memset(s->dev_cmd, 0, sizeof(s->dev_cmd));

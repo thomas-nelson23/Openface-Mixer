@@ -29,6 +29,11 @@
 #define LEVELS_TIMEOUT_MS 1000     /* meters count as live while level packets keep coming */
 #define CLOCK_READBACK_MS 1500   /* wait before asking for the clock source after setting it */
 #define WRITE_TIMEOUT_MS 200
+/* What the unit's DSP keeps up with, which is less than its MIDI port takes: a UCX II sent 330
+ * messages every 20 ms acted on the first 200 or so and dropped the rest without a word, and
+ * lost none at 160 (issue #90). */
+#define MSGS_PER_MS     8
+#define MSGS_PER_SYNC   160
 #define SEQ_EXT_MASK    0xc0000000u  /* flag bits the kernel keeps in ext.len */
 #ifndef SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT
 #define SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT (1 << 9)   /* kernel headers before 6.5 */
@@ -81,14 +86,22 @@ const struct ffusb_model ufxplususb_model = {
 uint16_t ff802usb_encode_gain(float lin)
 {
 	/* oscmix: L * 0x1000 | 0x8000 above -6 dB, L * 0x8000 below (finer steps) */
-	if (!(lin > 0.0f))
+	if (!(lin > 0.0f || lin < 0.0f))
 		return 0;
-	if (lin > 0.5f) {
-		long v = lround(lin * 4096.0);
-		return (uint16_t)(0x8000 | (v > 0x2000 ? 0x2000 : v));
+	/* both are signed 15 bit numbers: 0x4000 in the fine steps is -0.5, not 0.5, and a
+	 * negative gain inverts the phase */
+	double mag = fabs((double)lin);
+	long v = lround(mag * 32768.0);
+	uint16_t coarse = 0;
+	if (v >= 0x4000) {
+		coarse = 0x8000;
+		v = lround(mag * 4096.0);
+		if (v > 0x2000)
+			v = 0x2000;
+	} else if (v < 1) {
+		v = 1;
 	}
-	long v = lround(lin * 32768.0);
-	return (uint16_t)(v < 1 ? 1 : v);
+	return (uint16_t)(coarse | ((lin < 0.0f ? -v : v) & 0x7fff));
 }
 
 uint32_t ffusb_mix_cmd(const struct ffusb_model *m, int out, int source, float lin)
@@ -226,6 +239,14 @@ void ff802usb_rx_feed(struct ff802usb_rx *rx, const uint8_t *data, size_t len,
 	}
 }
 
+long ffusb_paced_room(long avail, long elapsed_us)
+{
+	const long most = MSGS_PER_SYNC * FF802USB_MSG_LEN;
+	long paced = elapsed_us >= 1000L * MSGS_PER_SYNC / MSGS_PER_MS ? most :
+		     elapsed_us <= 0 ? 0 : elapsed_us * MSGS_PER_MS * FF802USB_MSG_LEN / 1000;
+	return avail < paced ? avail : paced;
+}
+
 long ff802usb_proc_avail(const char *text, int sub)
 {
 	char head[32];
@@ -264,6 +285,7 @@ struct ff802usb {
 	bool clock_dump_due;
 	unsigned int serial;
 
+	struct timespec last_room;  /* when output_room() last gave out room */
 	long budget;                /* bytes this sync may still send */
 	uint32_t sent_gain[OFM_N_OUT][OFM_N_SRC];   /* encoded, or UNSENT */
 	uint32_t sent_vol[OFM_N_OUT];
@@ -410,7 +432,7 @@ static int subscribe(struct ff802usb *f, struct snd_seq_addr from, struct snd_se
 }
 
 /* How many bytes the control port's MIDI output buffer can take now. */
-static long output_room(struct ff802usb *f)
+static long buffer_room(struct ff802usb *f)
 {
 	char path[64], text[4096];
 	if (f->card < 0)
@@ -426,6 +448,18 @@ static long output_room(struct ff802usb *f)
 	text[n] = '\0';
 	long avail = ff802usb_proc_avail(text, f->sub);
 	return avail < 0 ? DEFAULT_BUDGET : avail - BUDGET_MARGIN;
+}
+
+/* How many bytes to send now: what the buffer takes, and no faster than the unit works. A tick
+ * that comes late is followed by one that comes early, so this goes by the time between them. */
+static long output_room(struct ff802usb *f)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	long s = (long)(now.tv_sec - f->last_room.tv_sec);
+	long us = s > 1 ? 2000000 : s * 1000000 + (now.tv_nsec - f->last_room.tv_nsec) / 1000;
+	f->last_room = now;
+	return ffusb_paced_room(buffer_room(f), us);
 }
 
 struct ffusb_port ffusb_port = { seq_write_sysex, output_room };
@@ -641,7 +675,7 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 			int shm_source = k < m->n_src_in ? k : OFM_N_IN + k - m->n_src_in;
 			float lin = muted ? 0.0f : s->gain[o][shm_source];
 			uint32_t g = ffusb_mix_cmd(m, o, k, lin);
-			if (lin > 0.0f)
+			if (lin != 0.0f)
 				routes++;
 			if (g == f->sent_gain[o][k] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 				continue;

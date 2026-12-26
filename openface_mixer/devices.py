@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import fireface400, fireface800, fireface802, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
 from .hardware import DIGIFACE_CARD, Hardware
-from .model import chan_label as digiface_chan_label, pair_label as digiface_pair_label
+from .model import N_SRC, chan_label as digiface_chan_label, pair_label as digiface_pair_label
 
 FIREWIRE_DEVICES = Path("/sys/bus/firewire/devices")
 USB_DEVICES = Path("/sys/bus/usb/devices")
@@ -36,6 +36,7 @@ class Device:
     max_routes = None        # hardware mixer crosspoint limit, or None (full matrix)
     alsa_card = None         # ALSA card short name holding its settings controls (Hardware)
     meter_rms = ()           # kinds ("in", "play", "out") whose RMS level the engine reports
+    fresh_outputs_off = True  # a new mix starts with every output off, see config.fresh_state()
     meter_overs = False      # the engine reports how many full-scale samples came in a row
 
     @property
@@ -103,6 +104,10 @@ class Device:
         """(configuration word, [DSP setting commands]) for the engine; (0, []) if none."""
         return 0, []
 
+    def finish_gains(self, st, gains):
+        """Changes the gain matrix (model.compute_matrix) in place just before it goes to the
+        engine, for settings that this interface can only do in its mixer."""
+
     def channel_has_settings(self, kind, c):
         """True if hardware channel c has TotalMix-style channel settings (the strip's ⚙)."""
         return False
@@ -123,6 +128,7 @@ class Digiface(Device):
     bus = "USB"
     phones_pairs = (16,)
     max_routes = 2048
+    fresh_outputs_off = False    # the kernel driver has already set its outputs to 0 dB
     meter_rms = ("in", "play", "out")
     alsa_card = DIGIFACE_CARD
 
@@ -259,6 +265,9 @@ class FirefaceUCX2(ClassCompliantUSB, FireWireDevice):
     name = "RME Fireface UCX II"
     proto = ucx2
     usb_card = ucx2.USB_CARD_NAME
+
+    def finish_gains(self, st, gains):
+        ucx2.apply_phase(st["hw"], gains, N_SRC)
 
     def channel_has_settings(self, kind, c):
         return ucx2.channel_has_settings(kind, c)

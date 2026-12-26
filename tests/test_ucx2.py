@@ -6,7 +6,7 @@ from openface_mixer import config, devices, fireface802 as ff802, model as m, uc
 class CommandTest(unittest.TestCase):
     def test_commands(self):
         s = ucx2.default_settings()
-        s["in"]["phase"][9] = True
+        s["in"]["phase"][9] = True                 # done in the mixer (test_issue90.py)
         s["in"]["gain"][0] = 80.0                  # clamped to 75 dB
         s["in"]["gain"][4] = 12.5
         s["in"]["p48"][1] = True
@@ -15,7 +15,7 @@ class CommandTest(unittest.TestCase):
         s["out"]["level"][6] = 1                   # phones high
         s.update(clock="aes", opt_out="spdif")
         cmds = ucx2.usb_commands(s)
-        for word in (0x02470001, 0x000802EE, 0x0108007D, 0x00490001, 0x00890001, 0x00CB0001,
+        for word in (0x02470000, 0x000802EE, 0x0108007D, 0x00490001, 0x00890001, 0x00CB0001,
                      0x06890001, 0x30640003, 0x30780001, 0x307B0000, 0x30000000, 0x30140000,
                      0x0503FD76, 0x34010000, 0x05020000, 0x004F0000):
             self.assertIn(word, cmds, hex(word))

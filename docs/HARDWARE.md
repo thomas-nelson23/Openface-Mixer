@@ -317,15 +317,30 @@ client name starts with `Fireface UCX II`, there are 20 inputs and outputs, mixe
 are the inputs and `0x20`–`0x33` playback, output volumes are register `0x0500 + 0x40 × output`
 (0.1 dB, `-650` = off), the clock is reported in `0x3064` (source) and `0x3065` (rate), and
 `0x3e04 = 0x67cd` asks for every register. The GUI's settings (`openface_mixer/ucx2.py`) are
-register writes `(channel << 6) | setting`, channels 0–19 inputs and 20–39 outputs: phase `0x07`
-(inputs) / `0x08` (outputs), gain `0x08` (0.1 dB; 0–75 dB on AN 1/2, 0–24 dB on AN 3–8), 48V or
+register writes `(channel << 6) | setting`, channels 0–19 inputs and 20–39 outputs: stereo
+pair `0x02` (inputs), phase `0x07` (inputs) / `0x08` (outputs), gain `0x08` (0.1 dB; 0–75 dB on AN 1/2, 0–24 dB on AN 3–8), 48V or
 level `0x09`, Autoset `0x0a` (AN 1–4), Hi-Z `0x0b`, output level `0x09`; the effects are below
 ([TotalMix FX effects](#totalmix-fx-effects)). Input and output mute (`0x00`, `0x02`) cleared (input 1's is register 0 = 0, an all-zero word,
 which marks an unused command slot; the GUI passes it as `0x80000000`, with the parity bit the
 engine adds in any case), and *CC mix* (`0x307b`) set to 0 =
-TotalMix so the DSP mixer is used rather than one of the fixed Class Compliant routings. Options:
+TotalMix. On a real unit the register keeps what is written, but the routing did not change with
+any value; only the front panel changed it. Options:
 word clock single speed `0x3067`, optical out S/PDIF `0x3078`, S/PDIF professional `0x3079`.
-Not checked on a unit with Openface Mixer yet.
+
+Checked on a unit (firmware 36, issue #90), which showed that:
+
+- The DSP takes about 200 register writes every 20 ms and drops the rest without a word, far
+  fewer than its MIDI port accepts. The engine sends at most 160 every 20 ms, on every interface
+  that uses this backend.
+- Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
+  each a 15-bit two's complement number. `0x4000` is therefore −0.5, and `0xf000` is unity with
+  the phase inverted.
+- The phase registers are stored but have no effect while a program controls the unit, in the mix
+  or in a recording. Phase invert is done with negative mixer gains instead, so it applies to the
+  mixes and not to what a program records or to the FX sends and returns.
+- With an input pair's stereo flag on, a write to one channel changes the other as well (effects,
+  FX send, level, Hi-Z). The flag is cleared at connect, because Openface Mixer sets both
+  channels of a linked pair itself.
 
 ## Fireface UFX and UFX II over USB
 
@@ -437,7 +452,7 @@ is unlinked.
 | --- | --- | --- | --- |
 | Low Cut | `0x20`–`0x22` | `0x0c`–`0x0e` | on, frequency 20–500 Hz, slope 0–3 (6/12/18/24 dB/oct) |
 | EQ | `0x40`–`0x4b` | `0x0f`–`0x1a` | on, band 1 type, gain (0.1 dB, ±20 dB), frequency (Hz), Q (×10); band 2 gain, frequency, Q; band 3 type, gain, frequency, Q |
-| Dynamics | `0x60`–`0x67` | `0x1b`–`0x22` | on, gain (0.1 dB, ±30), attack 0–200 ms, release 100–999 ms, compressor threshold (0.1 dB, −60–0) and ratio (×10, 1–10), expander threshold (0.1 dB, −99.9–−20) and ratio |
+| Dynamics | `0x60`–`0x67` | `0x1b`–`0x22` | on, gain (0.1 dB, ±30), attack 0–200 ms, release 100–999 ms, compressor threshold (0.1 dB, −60–0) and ratio (×10, 1–10), expander threshold (0.1 dB, −99.9–−20; the UCX II ignores anything below −99.0) and ratio |
 | Auto Level | `0x80`–`0x83` | `0x23`–`0x26` | on, max gain (0.1 dB, 0–18), headroom (0.1 dB, 3–12), rise time (0.1 s, 0.1–9.9) |
 | FX send (inputs) | `0x01` | `0x01` | 0.1 dB, −650 = off |
 | FX return (outputs) | `0x03` | `0x03` | 0.1 dB, −650 = off |
@@ -456,7 +471,7 @@ all three devices: register `0x4000 + 0x40 × mixer + 0x20 + playback` (the UCX 
 left channel to the left FX input and its right channel to the right one, both at the left
 channel's send level; a mono channel feeds both.
 
-UCX II only: Room EQ per output at `0x3400 + 0x20 × output`: delay (0.1 ms, 0–42.5 ms), on, then
+UCX II only: Room EQ per output at `0x3400 + 0x20 × output`: delay (0.01 ms, 0–42.5 ms), on, then
 the 9 bands (gain, frequency, Q; bands 1, 8 and 9 first have a type, as the EQ's bands 1 and 3),
 and volume calibration in the output's register `0x0b` (0.01 dB, −24–+3 dB). The device reports
 Room EQ at `0x35d0 + 0x20 × output`, which is read-only: earlier versions of Openface Mixer wrote
@@ -786,7 +801,8 @@ The UCX II works over USB in **Class Compliant mode** (see its manual). Choose *
 UCX II** or run `openface-mixer --device ucx2`; its engine is
 `openface-mixer-engine@ucx2`. All 20 inputs, playback channels and outputs are in the mix.
 Openface Mixer sets the UCX II's *CC Mix* option to TotalMix, and sends effects settings as
-configured in the app. The 802 MIDI-port rule applies; do not run oscmix alongside it.
+configured in the app. Phase invert works in the mixes, not in what programs record.
+The 802 MIDI-port rule applies; do not run oscmix alongside it.
 
 ## Fireface UFX family
 
