@@ -128,25 +128,38 @@ def usb_commands(s, st=None):
     TotalMix's own mute and balance cleared and CC mix set to TotalMix so the DSP mixer is what
     is heard.
 
-    The unit's own stereo flag of each input pair is cleared before anything else: with it on, a
-    write to one channel changes the other as well, so the right channel's settings would undo
-    the left one's. Openface Mixer sets both channels of a linked pair itself. The phase
-    registers have no effect while a program controls the unit, so they stay off and
-    apply_phase() inverts in the mixer (issue #90)."""
+    The unit's own stereo flag of each input pair follows the pair's link in the mix, as in
+    TotalMix, and is written before anything else. With it on, the unit links the pair's
+    dynamics and Auto Level (both channels follow the louder one), and a write to either channel
+    sets both: so a linked pair sends its left channel's gain, 48V, level, Hi-Z and Autoset to
+    both channels, and the right one can't undo the left one's. The phase registers have no
+    effect while a program controls the unit, so they stay off and apply_phase() inverts in the
+    mixer (issue #90)."""
     i, o = s["in"], s["out"]
-    cmds = [reg(c, IN_STEREO, 0) for c in range(N_IN)]
+
+    def linked(c):
+        return bool(st) and bool(st["stereo"]["in"][c // 2])
+
+    def own(c):
+        return c - 1 if c % 2 and linked(c) else c
+
+    def value(values, inputs, c):
+        return values[inputs.index(own(c))] if own(c) in inputs else values[inputs.index(c)]
+
+    cmds = [reg(c, IN_STEREO, int(linked(c))) for c in range(N_IN)]
     for c in range(N_IN):
         cmds.append(reg(c, IN_PHASE, 0))
     for c in range(N_ANALOG_IN):
-        cmds.append(reg(c, IN_GAIN, round(max(0.0, min(gain_max(c), i["gain"][c])) * 10)))
-    for n, c in enumerate(MIC_INPUTS):
-        cmds.append(reg(c, IN_48V_LEVEL, i["p48"][n]))
-    for n, c in enumerate(LEVEL_INPUTS):
-        cmds.append(reg(c, IN_48V_LEVEL, i["level"][n]))
-    for n, c in enumerate(HIZ_INPUTS):
-        cmds.append(reg(c, IN_HIZ, i["hiz"][n]))
-    for n, c in enumerate(AUTOSET_INPUTS):
-        cmds.append(reg(c, IN_AUTOSET, i["autoset"][n]))
+        gain = i["gain"][own(c)]
+        cmds.append(reg(c, IN_GAIN, round(max(0.0, min(gain_max(c), gain)) * 10)))
+    for c in MIC_INPUTS:
+        cmds.append(reg(c, IN_48V_LEVEL, value(i["p48"], MIC_INPUTS, c)))
+    for c in LEVEL_INPUTS:
+        cmds.append(reg(c, IN_48V_LEVEL, value(i["level"], LEVEL_INPUTS, c)))
+    for c in HIZ_INPUTS:
+        cmds.append(reg(c, IN_HIZ, value(i["hiz"], HIZ_INPUTS, c)))
+    for c in AUTOSET_INPUTS:
+        cmds.append(reg(c, IN_AUTOSET, value(i["autoset"], AUTOSET_INPUTS, c)))
     for c in range(N_OUT):
         cmds.append(reg(OUT_CH + c, OUT_PHASE, 0))
     for c in range(N_LINE_OUT + 2):

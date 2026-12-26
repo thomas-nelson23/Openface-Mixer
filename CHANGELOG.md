@@ -15,6 +15,11 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   - Phase invert works, in the mixes (not in recordings).
   - The Room EQ delay is as long as it says; it was ten times too short.
   - The expander threshold stops at -99.0 dB, the lowest the unit takes.
+  - A linked input pair is stereo in the unit too, as in TotalMix: its compressor, expander and
+    Auto Level act on both channels together, so the stereo image stays put. Gain, 48V, level,
+    Hi-Z and Autoset of a linked pair are shared; unlink the pair to set each side on its own.
+- **After an update the engine uses the new version's settings right away,** even before the
+  window is opened: the installer writes each saved mix's engine files again.
 - **No loud first start.** On every interface except the Digiface USB, a new mix starts with all
   outputs off and says so, instead of opening them all at 0 dB. **Reset mix** keeps the levels
   and mutes of the outputs there. A Digiface starts as before: its driver has it at 0 dB already.

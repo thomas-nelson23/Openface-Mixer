@@ -21,14 +21,42 @@ def regs(words):
 
 
 class RegisterTest(unittest.TestCase):
-    def test_stereo_flags_are_cleared_before_the_settings(self):
+    def test_stereo_flags_follow_the_link_before_the_settings(self):
         st = state()
-        st["stereo"]["in"][1] = True            # also for a pair that is linked in the mixer
+        st["stereo"]["in"][1] = True            # AN 3/4 linked in the mixer
         words = ucx2.usb_commands(st["hw"], st)
         self.assertEqual([w & 0x7FFFFFFF for w in words[:ucx2.N_IN]],
-                         [(c << 6 | 2) << 16 for c in range(ucx2.N_IN)])
+                         [(c << 6 | 2) << 16 | (c in (2, 3)) for c in range(ucx2.N_IN)])
         self.assertNotIn(0, words)
         self.assertLessEqual(len(words), config.N_DEV_CMD)
+
+    def test_a_linked_pair_sends_its_left_settings_to_both_channels(self):
+        # with the flag on, the last write sets both channels (issue #90), so the right channel
+        # must not send other values than the left
+        st = state()
+        i = st["hw"]["in"]
+        i["gain"][:4] = [30.0, 10.0, 12.0, 3.0]
+        i["p48"] = [True, False]
+        i["hiz"] = [True, False]
+        i["level"][:2] = [1, 0]
+        i["autoset"][:4] = [True, False, False, True]
+        for pair in (0, 1):
+            st["stereo"]["in"][pair] = True
+        r = regs(ucx2.usb_commands(st["hw"], st))
+        for c in (0, 1):
+            self.assertEqual(r[c << 6 | ucx2.IN_GAIN], 300)
+            self.assertEqual(r[c << 6 | ucx2.IN_48V_LEVEL], 1)
+            self.assertEqual(r[c << 6 | ucx2.IN_AUTOSET], 1)
+        for c in (2, 3):
+            self.assertEqual(r[c << 6 | ucx2.IN_GAIN], 120)
+            self.assertEqual(r[c << 6 | ucx2.IN_HIZ], 1)
+            self.assertEqual(r[c << 6 | ucx2.IN_48V_LEVEL], 1)
+            self.assertEqual(r[c << 6 | ucx2.IN_AUTOSET], 0)
+        st["stereo"]["in"][0] = False           # unlinked: each channel its own again
+        r = regs(ucx2.usb_commands(st["hw"], st))
+        self.assertEqual(r[1 << 6 | ucx2.IN_GAIN], 100)
+        self.assertEqual(r[1 << 6 | ucx2.IN_48V_LEVEL], 0)
+        self.assertEqual(r[1 << 6 | ucx2.IN_STEREO], 0)
 
     def test_room_eq_delay_is_in_hundredths(self):
         model = fx.MODELS["ucx2"]
@@ -79,6 +107,20 @@ class FreshMixTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def test_an_update_rewrites_the_engine_files_from_the_saved_mix(self):
+        # an engine started before the window after an update must not run on the old
+        # version's matrix.bin (issue #90)
+        st = state()
+        st["stereo"]["in"][0] = True
+        config.save_state(st, DEV)
+        config.matrix_file(DEV).write_bytes(b"from the old version")
+        config.sinks_file(DEV).unlink(missing_ok=True)
+        self.assertEqual(config.refresh_engine_files([DEV, DEVICES["digiface"]]), [DEV])
+        self.assertEqual(config.matrix_file(DEV).read_bytes(),
+                         config.matrix_file_bytes(config.load_state(DEV)[0], DEV))
+        self.assertTrue(config.sinks_file(DEV).exists())
+        self.assertFalse(config.state_file(DEVICES["digiface"]).exists())   # none saved: none made
+
     def test_outputs_start_off_except_on_the_digiface(self):
         for key, dev in DEVICES.items():
             with self.subTest(device=key):
@@ -121,7 +163,10 @@ class WindowTest(unittest.TestCase):
 
     def test_a_typed_gain_keeps_its_decimals(self):
         from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
+        try:
+            from PySide6.QtTest import QTest
+        except ImportError:     # some distributions package Qt Test on its own
+            self.skipTest("needs PySide6.QtTest")
         from PySide6.QtWidgets import QDoubleSpinBox
         from openface_mixer.channel_settings import ChannelSettings
         for finish in ("enter", "close"):

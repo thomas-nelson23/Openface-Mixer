@@ -199,6 +199,29 @@ def save_state(st, dev=DEFAULT):
     atomic_write(matrix_file(dev), matrix_file_bytes(st, dev))
 
 
+def refresh_engine_files(devices=None):
+    """Rewrite matrix.bin and sinks.conf from each saved mix (install.sh, before it restarts the
+    engines), so an engine that starts before the window after an update already uses what this
+    version makes of the mix: device settings and sinks are worked out here, not in the engine
+    (issue #90). A mix that can't be read as it is, is left for the window to deal with. Returns
+    the devices whose files were written."""
+    done = []
+    for dev in devices or DEVICES.values():
+        if not state_file(dev).exists():
+            continue
+        try:
+            st, problem = load_state(dev)
+            if problem is not None:
+                continue
+            atomic_write(matrix_file(dev), matrix_file_bytes(st, dev))
+            save_sinks(st, dev)
+        except (OSError, ValueError) as e:
+            print(f"openface-mixer: {dev.key}: engine files not refreshed: {e}")
+            continue
+        done.append(dev)
+    return done
+
+
 def save_sinks(st, dev=DEFAULT):
     """Write sinks.conf for the engine if the list changed. Returns True if it was written
     (the engine is then told to read it, Engine.reload_sinks)."""
