@@ -5,6 +5,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Fireface over USB (UCX II, 802, UFX models): settings the interface drops are sent again.**
+  A second after the last change, Openface reads all settings back from the interface and sends
+  again whatever didn't arrive; the mixer gains, which it can't read back, are sent a second
+  time (#90, thanks to cupakm).
 - **Fireface UCX II, after a test on a real unit** (#90, thanks to cupakm):
   - Settings no longer get lost at connect. They were sent faster than the unit takes them, so an
     output could stay muted or keep its old volume. The Fireface 802 over USB and the UFX models

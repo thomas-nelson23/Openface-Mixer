@@ -87,7 +87,12 @@ struct ff802usb_info {
 	int rate;        /* sample rate register, -1 until reported */
 	unsigned int level_packets;
 	unsigned int replies;      /* SysEx messages from the unit, of any kind */
+	/* every register the unit reports (a dump or a change notification), if set: the value,
+	 * and a bit per register that is set once it has been reported */
+	uint16_t *reg_val;
+	uint8_t *reg_seen;
 };
+#define FFUSB_N_REGS 0x8000
 
 /* The state of an open link: DFU_STATE_NO_REPLY until the unit has sent anything since the port
  * was opened, then DFU_STATE_ACTIVE. -ENODATA once a unit that was sending level packets has
@@ -127,5 +132,21 @@ struct ffusb_port {
 	long (*room)(struct ff802usb *f);
 };
 extern struct ffusb_port ffusb_port;
+
+/* Compare and resend (issue #90). The unit now and then drops a setting without a word, so once
+ * nothing has been sent for FFUSB_SETTLE_MS the backend asks for a register dump and, after
+ * FFUSB_DUMP_WAIT_MS, compares every setting it sent since the last check with what the unit
+ * reports. What differs is sent again, and so is, once, what the dump doesn't contain (the
+ * mixer gains). After the resend it checks again; on the third check it only logs what still
+ * differs, so a register the unit reports in another form can't keep it resending. */
+#define FFUSB_SETTLE_MS     1000
+#define FFUSB_DUMP_WAIT_MS  300
+#define FFUSB_VERIFY_ROUNDS 3
+extern bool ffusb_auto_verify;          /* tests switch the timed check off */
+/* Exposed for tests: ask for the dump now (0 or -errno); compare with what the unit has
+ * reported (returns how many settings will go again); hand the backend a SysEx from the unit. */
+int ffusb_verify_start(void *h);
+int ffusb_verify_finish(void *h);
+void ffusb_take_sysex(void *h, const uint8_t *msg, size_t len);
 
 #endif

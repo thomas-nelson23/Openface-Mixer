@@ -231,17 +231,94 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	be->destroy(h);
 }
 
+/* A register dump from the unit: words (reg << 16) | value. */
+static size_t dump_msg(uint8_t *msg, const uint32_t *words, size_t n)
+{
+	static const uint8_t head[] = { 0xf0, 0x00, 0x20, 0x0d, 0x10, 0x00 };
+	memcpy(msg, head, sizeof(head));
+	for (size_t i = 0; i < n; i++)
+		put_word(msg + 6 + 5 * i, ff802_parity(words[i]));
+	msg[6 + 5 * n] = 0xf7;
+	return 7 + 5 * n;
+}
+
+/* Compare and resend (issue #90): after the settings, the unit's dump is compared with them. */
+static void check_verify(const struct ofm_backend *be, const struct ffusb_model *m)
+{
+	static struct ofm_shm s;
+	static uint32_t words[OFM_N_OUT + 8];
+	static uint8_t msg[7 + 5 * (OFM_N_OUT + 8)];
+	const int n_src = m->n_src_in + m->n_out;
+	void *h = be->create();
+	size_t n;
+
+	memset(&s, 0, sizeof(s));
+	for (int o = 0; o < m->n_out; o++)
+		s.out_gain[o] = 1.0f;
+	s.gain[0][0] = 1.0f;
+	s.dev_cmd[0] = 0x3d200001;           /* reported back as sent */
+	s.dev_cmd[1] = 0x00410123;           /* reported back as something else: lost */
+	s.dev_cmd[2] = 0x00420001;           /* not in the dump */
+	keepalives_apart = true;
+	port_room = 1 << 20;
+	check("verify: first sync", be->sync(h, &s, true), 0);
+
+	/* the dump: the volumes and two of the settings */
+	n = 0;
+	for (int o = 0; o < m->n_out; o++)
+		words[n++] = ffusb_vol_cmd(m, o, 0);
+	words[n++] = 0x3d200001;
+	words[n++] = 0x00410000;
+	n_sent = 0;
+	check("verify: dump asked for", ffusb_verify_start(h), 0);
+	check("verify: one message", n_sent, 1);
+	check("verify: the dump request", sent[0].word, ff802_parity(m->dump));
+	ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+	check("verify: the lost and the unreported setting, and every gain once more",
+	      ffusb_verify_finish(h), 2 + m->n_out * n_src);
+	n_sent = 0;
+	send_all(be, h, &s, false, 500);
+	check("verify: they go again", n_sent, 2 + m->n_out * n_src);
+	check("verify: nothing else goes", (n_sent = 0, be->sync(h, &s, false), n_sent), 0);
+
+	/* the second check: the lost one arrived; what the dump doesn't have isn't sent a third
+	 * time, nor are the gains */
+	words[n - 1] = 0x00410123;
+	ffusb_verify_start(h);
+	ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+	check("verify: all there now", ffusb_verify_finish(h), 0);
+	check("verify: nothing left to check", (n_sent = 0, be->sync(h, &s, false), n_sent), 0);
+
+	/* a register the unit keeps reporting otherwise: sent again twice, then left */
+	s.dev_cmd[1] = 0x00410124;
+	be->sync(h, &s, false);
+	words[n - 1] = 0x00410000;
+	for (int round = 1; round <= 3; round++) {
+		ffusb_verify_start(h);
+		ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+		check("verify: resends a differing setting twice", ffusb_verify_finish(h),
+		      round < 3);
+		be->sync(h, &s, false);
+	}
+	check("verify: then gives up", (n_sent = 0, ffusb_verify_start(h), ffusb_verify_finish(h)), 0);
+	be->destroy(h);
+}
+
 int main(void)
 {
 	uint8_t msg[FF802USB_MSG_LEN];
 
 	ffusb_port = (struct ffusb_port){ fake_write, fake_room };
+	ffusb_auto_verify = false;      /* checked on its own, without waiting for the clock */
 	check_sends(&ofm_backend_ff802usb, &ff802usb_model);
 	check_sends(&ofm_backend_ucx2, &ucx2usb_model);
 	check_sends(&ofm_backend_ufx, &ufxusb_model);
 	check_sends(&ofm_backend_ufx2, &ufx2usb_model);
 	check_sends(&ofm_backend_ufx3, &ufx3usb_model);
 	check_sends(&ofm_backend_ufxplus, &ufxplususb_model);
+	check_verify(&ofm_backend_ff802usb, &ff802usb_model);
+	check_verify(&ofm_backend_ucx2, &ucx2usb_model);
+	check_verify(&ofm_backend_ufx3, &ufx3usb_model);
 
 	check("UFX+ card match", ofm_card_match("Fireface UFX+ (123)", ufxplususb_model.card), 1);
 	check("UFX II is not UFX+", ofm_card_match("Fireface UFX II", ufxplususb_model.card), 0);
