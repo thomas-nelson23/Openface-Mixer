@@ -182,6 +182,7 @@ class ChannelSettings(QFrame):
         gain.setSingleStep(step)
         gain.setDecimals(1 if step < 1 else 0)
         gain.setSuffix(" dB")
+        gain.setKeyboardTracking(False)     # take a typed value when it is complete
         gain.setValue(values[indices[0]] / scale)
         def set_gain(v):
             v = normalize(v) if normalize else v

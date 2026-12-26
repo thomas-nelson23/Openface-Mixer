@@ -110,6 +110,10 @@ struct ff802usb_rx {
 void ff802usb_rx_feed(struct ff802usb_rx *rx, const uint8_t *data, size_t len,
 		      struct ff802usb_info *info, struct ofm_shm *s);
 
+/* The bytes to send now, of the avail the MIDI buffer takes, elapsed_us after the last time:
+ * no more than the unit's DSP keeps up with. */
+long ffusb_paced_room(long avail, long elapsed_us);
+
 /* The free space of output substream sub in a /proc/asound/cardN/midiD text, or -1. */
 long ff802usb_proc_avail(const char *text, int sub);
 

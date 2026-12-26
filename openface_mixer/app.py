@@ -80,7 +80,11 @@ class MainWindow(QMainWindow):
         self.st, problem = load_state(dev)
         self._load_notice = {       # said once, when the window is first shown
             "backup": "The saved mix could not be read. The last good copy was loaded.",
-            "reset": "The saved mix was damaged. What could not be read was reset to the default.",
+            "reset": "The saved mix was damaged. What could not be read was reset to the default."
+                     + (" Every output is off: raise its fader to hear it."
+                        if dev.fresh_outputs_off else ""),
+            "new": "Every output starts off, so that nothing is suddenly loud. Raise an output's "
+                   "fader to hear it.",
         }.get(problem)
         if dev.family == "hdspe":
             self.hw.exact = self.st["hw"]["card"]      # one of several cards of the model
@@ -2610,11 +2614,15 @@ class MainWindow(QMainWindow):
         QApplication.quit()             # main() opens the window again with the workspace
 
     def reset_mix(self):
+        keep = self.dev.fresh_outputs_off       # 0 dB on every output could be much too loud
         if not ask(self, "Reset mix", "Reset all routing to the default (playback n → output n, "
-                   "no input monitoring, no groups)?", "Reset mix"):
+                   "no input monitoring, no groups)?"
+                   + (" The outputs keep their levels and mutes." if keep else ""), "Reset mix"):
             return
-        self.replace_mix(extract_mix(default_state(self.dev.phones_pair(1))),
-                         "Mix reset to default")
+        mix = extract_mix(default_state(self.dev.phones_pair(1)))
+        if keep:
+            mix["out"] = extract_mix(self.st)["out"]
+        self.replace_mix(mix, "Mix reset to default")
 
     # ------------------------------------------------------------------ engine sync and saving
     def push_matrix(self):
@@ -2631,6 +2639,7 @@ class MainWindow(QMainWindow):
             self.st, input_width=self.dev.key in UFX_INPUT_DEVICES,
             playback_width=self.dev.key in UFX_INPUT_DEVICES),
                                               compute_out_gains(self.st), cue=self.cue)
+        self.dev.finish_gains(self.st, gains)
         self.engine.write_matrix(gains, out_gains)
         self.engine.write_device(device_block(self.st, self.dev))
         if self.dev.family == "hdspe":

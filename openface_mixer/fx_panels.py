@@ -809,7 +809,7 @@ class RoomEqPanel(FxPanel):
         _, scale, lo, hi, default = fx.ROOM_DELAY
         top.addWidget(self.knob("Delay", (scale, lo, hi, default), self.room["delay"],
                                 lambda v: self.set("delay", v), fmt=lambda v: f"{v:.1f}",
-                                unit="ms"))
+                                unit="ms", step=0.1))
         _, scale, lo, hi, default = fx.VOLUME_CAL
         top.addWidget(self.knob("Vol. Cal.", (scale, lo, hi, default), self.room["volcal"],
                                 lambda v: self.set("volcal", v), unit="dB", step=0.05,

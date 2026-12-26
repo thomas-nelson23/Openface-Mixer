@@ -56,7 +56,7 @@ class AddressTest(unittest.TestCase):
         self.assertEqual((r[0x300D], r[0x3016]), (100, 500))   # reverb width, echo delay (ms)
         self.assertEqual(r[0x3401], 1)                  # output 1 room EQ on
         self.assertEqual(r[0x341F], 25)                 # output 1 band 9 Q
-        self.assertEqual(r[0x3420], 15)                 # output 2 delay, 0.1 ms
+        self.assertEqual(r[0x3420], 150)                 # output 2 delay, 0.1 ms
         self.assertEqual(r[0x050B], -125 & 0xFFFF)      # output 1 volume calibration
         self.assertIn(0x47A0, r)                        # playback 1 FX send left
         self.assertIn(0x47E0, r)

@@ -403,7 +403,8 @@ static int shm_setup(struct data *d)
 		config_path(d, "matrix.bin", path, sizeof(path));
 		int r = ofm_matrix_load(s, path);
 		if (r < 0)
-			ofm_matrix_default(s);
+			/* the kernel driver already has a Digiface at 0 dB, playback n to output n */
+			ofm_matrix_default(s, !is_digiface(d));
 		if (r == -ENOENT)
 			fprintf(stderr, "openface-mixer: no %s yet, using the default routing\n", path);
 		else if (r < 0)
