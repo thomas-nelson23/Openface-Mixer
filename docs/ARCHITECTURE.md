@@ -78,7 +78,8 @@ of the engine is the same for all of them.
   to date; files from before the 94-channel layout are expanded into place. A file it does not
   recognise (another format, cut short, or with anything left over) is ignored as a whole
   (`matrix_file.c`): the engine logs that and starts with the default routing, playback n to
-  output n, as on a fresh install. When it exits, the interface keeps mixing with the last mix.
+  output n, as on a fresh install. On every interface but the Digiface that default has all
+  outputs off, because what they were set to before is not known. When it exits, the interface keeps mixing with the last mix.
 - One engine runs per device and user: it holds a lock (`flock`) on the device's shared-memory
   file for as long as it lives, so the kernel drops the lock however the engine ends. A second
   engine waits a second for the first to go, then says so in one line and exits with status 3,

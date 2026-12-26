@@ -285,7 +285,23 @@ int main(void)
 	check("gain unity", ff802usb_encode_gain(1.0f), 0x9000);
 	check("gain +6 dB", ff802usb_encode_gain(2.0f), 0xa000);
 	check("gain clamp", ff802usb_encode_gain(8.0f), 0xa000);
-	check("gain -6 dB", ff802usb_encode_gain(0.5f), 0x4000);
+	/* 0x4000 would be -0.5: the fine steps end just below */
+	check("gain -6 dB", ff802usb_encode_gain(0.5f), 0x8800);
+	check("gain that rounds to -6 dB", ff802usb_encode_gain(0.49999f), 0x8800);
+	check("gain below -6 dB", ff802usb_encode_gain(0.4999f), 0x3ffd);
+	check("inverted unity", ff802usb_encode_gain(-1.0f), 0xf000);
+	check("inverted +6 dB", ff802usb_encode_gain(-2.0f), 0xe000);
+	check("inverted -6 dB", ff802usb_encode_gain(-0.5f), 0xf800);
+	check("inverted -40 dB", ff802usb_encode_gain(-0.01f), 0x8000 - 328);
+	check("gain not a number", ff802usb_encode_gain(NAN), 0);
+
+	/* no faster than the unit's DSP works, whatever the MIDI buffer takes */
+	check("a tick", ffusb_paced_room(3968, 20000), 160 * FF802USB_MSG_LEN);
+	check("a long wait", ffusb_paced_room(3968, 2000000), 160 * FF802USB_MSG_LEN);
+	check("a tick that comes early", ffusb_paced_room(3968, 5000), 40 * FF802USB_MSG_LEN);
+	check("no time gone by", ffusb_paced_room(3968, 0), 0);
+	check("a nearly full buffer", ffusb_paced_room(100, 20000), 100);
+	check("a full buffer", ffusb_paced_room(-28, 20000), -28);
 	check("gain -40 dB", ff802usb_encode_gain(0.01f), 328);
 
 	check("rate 48k", ff802usb_rate(2), 48000);

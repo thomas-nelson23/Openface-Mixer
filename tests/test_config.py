@@ -300,7 +300,7 @@ class DeviceStateTest(unittest.TestCase):
         for key, dev in DEVICES.items():
             with self.subTest(key):
                 st, problem = config.load_state(dev)
-                self.assertIsNone(problem)
+                self.assertEqual(problem, None if key == "digiface" else "new")
                 both = dev.all_channels("play") & dev.all_channels("out")
                 self.assertEqual(self.routes(st), {("play", c, c) for c in both})
                 self.assertEqual([e["pairs"] for e in st["desktop_endpoints"]],

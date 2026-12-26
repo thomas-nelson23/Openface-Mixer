@@ -5,6 +5,23 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Fireface UCX II, after a test on a real unit** (#90, thanks to cupakm):
+  - Settings no longer get lost at connect. They were sent faster than the unit takes them, so an
+    output could stay muted or keep its old volume. The Fireface 802 over USB and the UFX models
+    over USB are sent to at the same slower rate.
+  - A level of exactly half (as **Mono** makes of every stereo playback) no longer inverts the
+    phase. This was also wrong for the 802 and the original UFX over USB.
+  - Settings on one side of an input pair that is stereo in the unit no longer get lost.
+    Known limit for now: the unit's own stereo setting is switched off for this, so dynamics and
+    Auto Level work on each channel of a linked pair separately, even where the unit linked them
+    before. The Development preview links them again.
+  - Phase invert works, in the mixes (not in recordings).
+  - The Room EQ delay is as long as it says; it was ten times too short.
+  - The expander threshold stops at -99.0 dB, the lowest the unit takes.
+- **No loud first start.** On every interface except the Digiface USB, a new mix starts with all
+  outputs off and says so, instead of opening them all at 0 dB. **Reset mix** keeps the levels
+  and mutes of the outputs there. A Digiface starts as before: its driver has it at 0 dB already.
+- A gain typed in the channel settings keeps its decimals.
 - **Install in one line** on Arch, CachyOS, Debian, Ubuntu, Fedora and openSUSE:
   `curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash`.
   `make install` now installs missing packages with apt, dnf and zypper as well as pacman
@@ -182,6 +199,16 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 These changes were made and tested without the interface attached, and they ship so that
 people who have one can try them. Please try the points for your interface and
 [open an issue](https://github.com/thomas-nelson23/Openface-Mixer/issues) with what you find.
+
+**Every interface except the Digiface USB and the Fireface UCX II**
+
+- A first start, without a saved mix, leaves every output silent until its fader is raised.
+
+**Fireface 802 and UFX models over USB**
+
+- After connecting, and after recalling a very different preset, every output volume, mute and
+  setting is as the window shows it.
+- 802 and original UFX: a stereo playback in Mono keeps its phase.
 
 **Fireface 802**
 

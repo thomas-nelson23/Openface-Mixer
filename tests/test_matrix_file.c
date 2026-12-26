@@ -93,13 +93,13 @@ static void device_block(uint32_t count, uint32_t written)
 		put_u32(i + 1);
 }
 
-static void test_default(void)
+static void test_default(bool outputs_off)
 {
 	memset(&shm, 0x5a, sizeof(shm));
-	ofm_matrix_default(&shm);
+	ofm_matrix_default(&shm, outputs_off);
 	int ok = shm.dev_config == 0;
 	for (int o = 0; o < OFM_N_OUT; o++) {
-		ok = ok && shm.out_gain[o] == 1.0f;
+		ok = ok && shm.out_gain[o] == (outputs_off ? 0.0f : 1.0f);
 		for (int k = 0; k < OFM_N_SRC; k++)
 			ok = ok && shm.gain[o][k] == (k == OFM_N_IN + o ? 1.0f : 0.0f);
 	}
@@ -213,7 +213,8 @@ int main(void)
 		return 1;
 	}
 	close(fd);
-	test_default();
+	test_default(false);
+	test_default(true);
 	test_known_formats();
 	test_refused();
 	unlink(path);
