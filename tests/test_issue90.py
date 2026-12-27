@@ -27,6 +27,9 @@ class RegisterTest(unittest.TestCase):
         words = ucx2.usb_commands(st["hw"], st)
         self.assertEqual([w & 0x7FFFFFFF for w in words[:ucx2.N_IN]],
                          [(c << 6 | 2) << 16 | (c in (2, 3)) for c in range(ucx2.N_IN)])
+        # the outputs are always pairs: their own flags, on, come next
+        self.assertEqual([w & 0x7FFFFFFF for w in words[ucx2.N_IN:ucx2.N_IN + ucx2.N_OUT]],
+                         [(c << 6 | 4) << 16 | 1 for c in range(20, 40)])
         self.assertNotIn(0, words)
         self.assertLessEqual(len(words), config.N_DEV_CMD)
 

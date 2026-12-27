@@ -62,6 +62,10 @@ struct ffusb_model {
 	uint16_t vol_step;     /* register step to the next output */
 	uint16_t clock_reg, rate_reg;   /* clock source; sample rate (oscmix's enum on both) */
 	uint32_t dump;         /* register write asking for every register */
+	uint16_t dump_end;     /* the last register of that dump, or 0 if not known */
+	/* Room EQ: room_n registers written from room_reg on, reported from room_report on (what
+	 * the unit reports at the written addresses is something else); 0 without Room EQ */
+	uint16_t room_reg, room_report, room_n;
 	uint16_t mixer_in_base, mixer_play_base, mixer_stride;
 	bool mixer_v2;         /* UFX II/III/+: signed dB/10 plus channel and parameter flags */
 	bool mixer_ufxplus;    /* UFX+: volume parameter uses bit 14 clear */
@@ -91,6 +95,8 @@ struct ff802usb_info {
 	 * and a bit per register that is set once it has been reported */
 	uint16_t *reg_val;
 	uint8_t *reg_seen;
+	unsigned int reg_packets;  /* messages with register reports */
+	bool dump_ended;           /* model.dump_end was reported since this was last cleared */
 };
 #define FFUSB_N_REGS 0x8000
 
@@ -134,13 +140,22 @@ struct ffusb_port {
 extern struct ffusb_port ffusb_port;
 
 /* Compare and resend (issue #90). The unit now and then drops a setting without a word, so once
- * nothing has been sent for FFUSB_SETTLE_MS the backend asks for a register dump and, after
- * FFUSB_DUMP_WAIT_MS, compares every setting it sent since the last check with what the unit
- * reports. What differs is sent again, and so is, once, what the dump doesn't contain (the
- * mixer gains). After the resend it checks again; on the third check it only logs what still
- * differs, so a register the unit reports in another form can't keep it resending. */
+ * nothing has been sent for FFUSB_SETTLE_MS the backend asks for a register dump and, once all of
+ * it has come, compares every setting it sent since the last check with what the unit reports.
+ * What differs is sent again, and so is, once, what the dump doesn't contain (the mixer gains).
+ * After the resend it checks again; on the third check it only logs what still differs, so a
+ * register the unit reports in another form can't keep it resending.
+ *
+ * The unit sends one part of the dump after each keep-alive, so how long it takes depends on how
+ * often the meters are read: a UCX II took 0.8 s with the window open and 2.5 s without. The dump
+ * is over with the model's last register (dump_end) or, where that isn't known, once no register
+ * has been reported for FFUSB_DUMP_QUIET_MS; after FFUSB_DUMP_TIMEOUT_MS what has come has to do.
+ * An end sooner than FFUSB_DUMP_MIN_MS belongs to a dump asked for earlier: a new request makes
+ * the unit start again from the beginning. */
 #define FFUSB_SETTLE_MS     1000
-#define FFUSB_DUMP_WAIT_MS  300
+#define FFUSB_DUMP_MIN_MS   200
+#define FFUSB_DUMP_QUIET_MS 500
+#define FFUSB_DUMP_TIMEOUT_MS 5000
 #define FFUSB_VERIFY_ROUNDS 3
 extern bool ffusb_auto_verify;          /* tests switch the timed check off */
 /* Exposed for tests: ask for the dump now (0 or -errno); compare with what the unit has

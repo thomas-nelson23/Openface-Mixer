@@ -396,11 +396,19 @@ Checked on a unit (firmware 36, issue #90), which showed that:
   (measured by cupakm with his own mixer). Each group the engine sends starts with the last
   keep-alive (register `0x3f00`) once more, which cut the loss there to 1 group in 133,000.
 - What is still lost is caught afterwards: 1 s after the last setting the engine asks for a
-  register dump, compares every setting it sent since the last check with what the unit reports,
-  and sends again what differs. The mixer gains are not in the dump, so they are sent once more
+  register dump, waits for all of it, compares every setting it sent since the last check with
+  what the unit reports, and sends again what differs. The mixer gains are not in the dump, so they are sent once more
   unchecked, and so is a setting the dump doesn't contain. After a resend it checks once more,
   and on a third check it only logs what still differs (all USB models; measured only on the
   UCX II).
+- The unit sends one part of a register dump (about 2580 registers) after each keep-alive: 0.8 s
+  in all with the window open, 2.5 s with the engine alone. It ends with register `0x2fc0`, and a
+  new request during a dump starts it again from the beginning (measured by cupakm, #90). The
+  engine waits for that register, for 5 s at most, and reads the clock source back from the same
+  dump. For the other models the last register isn't known: there the dump counts as over once no
+  register has been reported for 0.5 s.
+- Until that check is done, a change made on the unit to a setting Openface Mixer has just sent is
+  set back: for about 2 s with the window open, up to 4 s with the engine alone.
 - Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
   each a 15-bit two's complement number. `0x4000` is therefore −0.5, and `0xf000` is unity with
   the phase inverted.
@@ -409,10 +417,13 @@ Checked on a unit (firmware 36, issue #90), which showed that:
   mixes and not to what a program records or to the FX sends and returns.
 - With an input pair's stereo flag on, a write to one channel changes the other as well (effects,
   FX send, gain, level, Hi-Z, 48V), and the pair's dynamics and Auto Level are linked: both
-  channels follow the louder one (measured by cupakm, #90; the outputs have their own flag,
-  `+0x04`, not written). Openface Mixer sets the flag to match the pair's link in the mixer, as
+  channels follow the louder one (measured by cupakm, #90). Openface Mixer sets the flag to match the pair's link in the mixer, as
   TotalMix does, before the other settings, and sends a linked pair's left-channel settings to
   both channels.
+- The outputs have a stereo flag of their own, `+0x04`. With it off, the compressor on AES out took
+  7.5 dB off the loud left side and nothing off the quiet right one; with it on, 7.5 dB off both
+  (measured by cupakm). Openface Mixer's outputs are always pairs, so it sets the flag on every
+  output, before the other settings.
 
 ## Fireface UFX and UFX II over USB
 
@@ -547,7 +558,9 @@ UCX II only: Room EQ per output at `0x3400 + 0x20 × output`: delay (0.01 ms, 0�
 the 9 bands (gain, frequency, Q; bands 1, 8 and 9 first have a type, as the EQ's bands 1 and 3),
 and volume calibration in the output's register `0x0b` (0.01 dB, −24–+3 dB). The device reports
 Room EQ at `0x35d0 + 0x20 × output`, which is read-only: earlier versions of Openface Mixer wrote
-the switch there.
+the switch there. The two ranges overlap: at `0x35d0`–`0x367f`, where outputs 15 to 20 are written,
+the unit reports outputs 1 to 6, and at `0x3580`–`0x3590` the state of its USB recorder. So the
+engine compares Room EQ at the addresses where it is reported.
 
 These effect mappings still need thorough hardware verification. Check that the 802/UFX reverb
 types are the 15 listed (oscmix's 802 page lists seven older ones: Room 1–4, Envelope, Gated,

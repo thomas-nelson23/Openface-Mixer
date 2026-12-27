@@ -14,7 +14,9 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 - **Fireface over USB (UCX II, 802, UFX models): settings the interface drops are sent again.**
   A second after the last change, Openface reads all settings back from the interface and sends
   again whatever didn't arrive; the mixer gains, which it can't read back, are sent a second
-  time (#90, thanks to cupakm).
+  time (#90, thanks to cupakm). It waits until the interface has reported everything, up to 5
+  seconds. If you change something on the interface within 2 to 4 seconds after Openface set it,
+  Openface sets it back.
 - **Fireface UCX II, after a test on a real unit** (#90, thanks to cupakm):
   - Settings no longer get lost at connect. They were sent faster than the unit takes them, so an
     output could stay muted or keep its old volume. The Fireface 802 over USB and the UFX models
@@ -28,6 +30,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   - A linked input pair is stereo in the unit too, as in TotalMix: its compressor, expander and
     Auto Level act on both channels together, so the stereo image stays put. Gain, 48V, level,
     Hi-Z and Autoset of a linked pair are shared; unlink the pair to set each side on its own.
+  - Every output pair is stereo in the unit, so a compressor on an output turns both sides down
+    together.
+  - A lost Room EQ setting is noticed and sent again on every output, and Room EQ no longer
+    causes false "settings still differ" messages in the log.
   - Each batch of settings starts with a harmless keep-alive, because the unit now and then drops
     the first message of a batch. Also for the 802 and the UFX models over USB.
 - **After an update the engine uses the new version's settings right away,** even before the
@@ -239,6 +245,10 @@ people who have one can try them. Please try the points for your interface and
 
 - After connecting, and after recalling a very different preset, every output volume, mute and
   setting is as the window shows it.
+- UCX II: a compressor on an output turns down both sides alike, and after a connect with Room EQ
+  in use the engine's log has no "settings still differ" line.
+- 802 and UFX: a volume changed on the unit 5 seconds or more after the last change in Openface
+  stays, and the log has no "settings still differ" line.
 - UCX II: phase invert on an input and on an output, the Room EQ delay, and different EQ on the two
   channels of an input pair that was stereo in the unit, after an engine restart.
 - 802 and UFX: a stereo playback in Mono keeps its phase.

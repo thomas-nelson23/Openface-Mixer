@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <sound/asequencer.h>
 
 #include "../engine/backend.h"
@@ -304,6 +305,178 @@ static void check_verify(const struct ofm_backend *be, const struct ffusb_model 
 	be->destroy(h);
 }
 
+/* The time the backend sees: it stands still until a test moves it. */
+static long clock_ms = 100000;
+
+int clock_gettime(clockid_t id, struct timespec *t)
+{
+	(void)id;
+	t->tv_sec = clock_ms / 1000;
+	t->tv_nsec = clock_ms % 1000 * 1000000;
+	return 0;
+}
+
+/* Meter reads for ms, one every step ms, as the engine does them. Returns how many register
+ * dumps the backend asked for meanwhile. */
+static int read_meters(const struct ofm_backend *be, void *h, const struct ffusb_model *m,
+		       int ms, int step)
+{
+	static struct ofm_shm levels;
+	int dumps = 0;
+	for (int t = 0; t < ms; t += step) {
+		clock_ms += step;
+		n_sent = 0;
+		be->meters(h, &levels);
+		for (int i = 0; i < n_sent; i++)
+			dumps += sent[i].subid == 0 && sent[i].word == ff802_parity(m->dump);
+	}
+	return dumps;
+}
+
+/* The unit reports these registers. */
+static void reports(void *h, const uint32_t *words, size_t n)
+{
+	uint8_t msg[7 + 5 * 8];
+	ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+}
+
+/* How many settings the next sync sends. */
+static int sends(const struct ofm_backend *be, void *h, struct ofm_shm *s)
+{
+	n_sent = 0;
+	be->sync(h, s, false);
+	return n_sent;
+}
+
+/* The timed check: it waits for the whole dump, which the unit sends in parts. */
+static void check_dump_wait(const struct ofm_backend *be, const struct ffusb_model *m)
+{
+	static struct ofm_shm s;
+	const uint32_t first = 0x00410123, second = 0x00420001, end = 0x2fc00000;
+	const uint32_t clock = (uint32_t)m->clock_reg << 16 | 1;
+	void *h = be->create();
+
+	memset(&s, 0, sizeof(s));
+	keepalives_apart = true;
+	port_room = 1 << 20;
+	be->sync(h, &s, true);
+	ffusb_verify_start(h);
+	for (int round = 0; round < 2; round++) {       /* the volumes and gains are done with */
+		ffusb_verify_finish(h);
+		be->sync(h, &s, false);
+	}
+	ffusb_verify_finish(h);
+	check("dump wait: a clean start", sends(be, h, &s), 0);
+	ffusb_auto_verify = true;
+
+	s.dev_cmd[0] = first;
+	s.dev_cmd[1] = second;
+	check("dump wait: two settings", sends(be, h, &s), 2);
+	check("dump wait: not before they settle", read_meters(be, h, m, 900, 100), 0);
+	check("dump wait: then one dump", read_meters(be, h, m, 100, 100), 1);
+	if (m->dump_end) {
+		/* the end of an older dump, still on its way when this one was asked for */
+		reports(h, &end, 1);
+		read_meters(be, h, m, 100, 100);
+	}
+	/* the parts come with the keep-alives, 2.4 s in all: no judging before the last one */
+	for (int part = 0; part < 6; part++) {
+		if (part == 1)
+			reports(h, &first, 1);
+		else
+			reports(h, &(uint32_t){ 0x10000000 + ((uint32_t)part << 16) }, 1);
+		check("dump wait: no second request", read_meters(be, h, m, 400, 100), 0);
+		check("dump wait: nothing resent halfway", sends(be, h, &s), 0);
+	}
+	reports(h, &second, 1);
+	if (m->dump_end)
+		reports(h, &end, 1);
+	check("dump wait: no more dumps", read_meters(be, h, m, 3000, 100), 0);
+	check("dump wait: all there, nothing resent", sends(be, h, &s), 0);
+
+	/* a lost setting goes again as soon as the dump is over */
+	s.dev_cmd[0] = first + 1;
+	check("dump wait: a change", sends(be, h, &s), 1);
+	check("dump wait: its dump", read_meters(be, h, m, 1300, 100), 1);
+	reports(h, &first, 1);
+	if (m->dump_end)
+		reports(h, &end, 1);
+	read_meters(be, h, m, m->dump_end ? 100 : FFUSB_DUMP_QUIET_MS + 100, 100);
+	check("dump wait: the lost one goes again", sends(be, h, &s), 1);
+	check("dump wait: and is checked again", read_meters(be, h, m, 1300, 100), 1);
+	reports(h, &(uint32_t){ first + 1 }, 1);
+	if (m->dump_end)
+		reports(h, &end, 1);
+	read_meters(be, h, m, 1000, 100);
+	check("dump wait: arrived", sends(be, h, &s), 0);
+
+	/* a dump that doesn't come: after the timeout the setting goes once more */
+	s.dev_cmd[0] = first + 2;
+	sends(be, h, &s);
+	check("no dump: asked for once", read_meters(be, h, m, FFUSB_DUMP_TIMEOUT_MS + 900, 100), 1);
+	check("no dump: still waiting", sends(be, h, &s), 0);
+	read_meters(be, h, m, 100, 100);
+	check("no dump: sent once more", sends(be, h, &s), 1);
+	read_meters(be, h, m, FFUSB_DUMP_TIMEOUT_MS + 1000, 100);
+	check("no dump: and then left", sends(be, h, &s), 0);
+
+	/* the clock source is read back with the dump of the check, not with one of its own */
+	s.dev_cmd[2] = clock;
+	check("clock: set", sends(be, h, &s), 1);
+	check("clock: not before it has settled", read_meters(be, h, m, 1500, 100), 0);
+	check("clock: one dump", read_meters(be, h, m, 1000, 100), 1);
+	reports(h, &clock, 1);
+	if (m->dump_end)
+		reports(h, &end, 1);
+	check("clock: and no other", read_meters(be, h, m, 6000, 100), 0);
+	check("clock: nothing resent", sends(be, h, &s), 0);
+	ffusb_auto_verify = false;
+	be->destroy(h);
+}
+
+/* UCX II: Room EQ is written from 0x3400 on and reported from 0x35d0 on. The addresses overlap:
+ * where output 15's settings are written, the unit reports output 1's. */
+static void check_room_eq(void)
+{
+	const struct ofm_backend *be = &ofm_backend_ucx2;
+	static struct ofm_shm s;
+	void *h = be->create();
+
+	memset(&s, 0, sizeof(s));
+	keepalives_apart = true;
+	port_room = 1 << 20;
+	be->sync(h, &s, true);
+	ffusb_verify_start(h);
+	for (int round = 0; round < 2; round++) {
+		ffusb_verify_finish(h);
+		be->sync(h, &s, false);
+	}
+	ffusb_verify_finish(h);
+
+	/* cupakm's case: band 6 of output 15 from +6 to 0 dB, and the message is lost */
+	s.dev_cmd[0] = 0x35d20000;
+	check("room EQ: set", sends(be, h, &s), 1);
+	ffusb_verify_start(h);
+	reports(h, (uint32_t[]){ 0x35d20000, 0x37a2003c }, 2);
+	check("room EQ: a loss on output 15 is seen", ffusb_verify_finish(h), 1);
+	check("room EQ: and goes again", sends(be, h, &s), 1);
+	ffusb_verify_start(h);
+	reports(h, (uint32_t[]){ 0x35d2000b, 0x37a20000 }, 2);
+	check("room EQ: output 1's setting there is no difference", ffusb_verify_finish(h), 0);
+
+	/* the first and the last register, and the ones just outside */
+	s.dev_cmd[0] = 0x34000001;
+	s.dev_cmd[1] = 0x367f0002;
+	s.dev_cmd[2] = 0x33ff0003;
+	s.dev_cmd[3] = 0x36800004;
+	check("room EQ: the edges", sends(be, h, &s), 4);
+	ffusb_verify_start(h);
+	reports(h, (uint32_t[]){ 0x34000009, 0x367f0009, 0x35d00001, 0x384f0002, 0x33ff0003,
+				 0x36800004 }, 6);
+	check("room EQ: each compared at its own address", ffusb_verify_finish(h), 0);
+	be->destroy(h);
+}
+
 int main(void)
 {
 	uint8_t msg[FF802USB_MSG_LEN];
@@ -319,6 +492,10 @@ int main(void)
 	check_verify(&ofm_backend_ff802usb, &ff802usb_model);
 	check_verify(&ofm_backend_ucx2, &ucx2usb_model);
 	check_verify(&ofm_backend_ufx3, &ufx3usb_model);
+	check_dump_wait(&ofm_backend_ucx2, &ucx2usb_model);
+	check_dump_wait(&ofm_backend_ff802usb, &ff802usb_model);
+	check_dump_wait(&ofm_backend_ufx3, &ufx3usb_model);
+	check_room_eq();
 
 	check("UFX+ card match", ofm_card_match("Fireface UFX+ (123)", ufxplususb_model.card), 1);
 	check("UFX II is not UFX+", ofm_card_match("Fireface UFX II", ufxplususb_model.card), 0);

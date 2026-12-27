@@ -39,7 +39,7 @@ PHONES_LEVELS = ("Low", "High")                   # PH 7/8
 # channel settings (register = channel << 6 | setting)
 IN_MUTE, IN_STEREO, IN_PHASE, IN_GAIN = 0x00, 0x02, 0x07, 0x08
 IN_48V_LEVEL, IN_AUTOSET, IN_HIZ = 0x09, 0x0A, 0x0B
-OUT_BALANCE, OUT_MUTE, OUT_PHASE, OUT_LEVEL = 0x01, 0x02, 0x08, 0x09
+OUT_BALANCE, OUT_MUTE, OUT_STEREO, OUT_PHASE, OUT_LEVEL = 0x01, 0x02, 0x04, 0x08, 0x09
 # effects (low cut, EQ, dynamics, auto level, FX send/return, reverb, echo, room EQ): fx.py
 FX = fxmod.MODELS["ucx2"]
 REG_CLOCK, REG_WORD_SINGLE = 0x3064, 0x3067
@@ -132,7 +132,9 @@ def usb_commands(s, st=None):
     TotalMix, and is written before anything else. With it on, the unit links the pair's
     dynamics and Auto Level (both channels follow the louder one), and a write to either channel
     sets both: so a linked pair sends its left channel's gain, 48V, level, Hi-Z and Autoset to
-    both channels, and the right one can't undo the left one's. The phase registers have no
+    both channels, and the right one can't undo the left one's. The outputs have a stereo flag of
+    their own, always on: Openface's outputs are pairs, and with it off the dynamics of an
+    output would turn down each side by itself. The phase registers have no
     effect while a program controls the unit, so they stay off and apply_phase() inverts in the
     mixer (issue #90)."""
     i, o = s["in"], s["out"]
@@ -147,6 +149,7 @@ def usb_commands(s, st=None):
         return values[inputs.index(own(c))] if own(c) in inputs else values[inputs.index(c)]
 
     cmds = [reg(c, IN_STEREO, int(linked(c))) for c in range(N_IN)]
+    cmds += [reg(OUT_CH + c, OUT_STEREO, 1) for c in range(N_OUT)]
     for c in range(N_IN):
         cmds.append(reg(c, IN_PHASE, 0))
     for c in range(N_ANALOG_IN):

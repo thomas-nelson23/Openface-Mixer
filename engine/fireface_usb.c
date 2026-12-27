@@ -52,7 +52,8 @@ const struct ffusb_model ff802usb_model = {
 const struct ffusb_model ucx2usb_model = {
 	.card = "Fireface UCX II", .n_in = 20, .n_out = 20,
 	.n_src_in = 20, .control_port = 1, .vol_reg = 0x0500, .vol_step = 0x40,
-	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd,
+	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd, .dump_end = 0x2fc0,
+	.room_reg = 0x3400, .room_report = 0x35d0, .room_n = 20 * 0x20,
 };
 const struct ffusb_model ufxusb_model = {
 	.card = "Fireface UFX (", .n_in = 30, .n_out = 30,
@@ -199,6 +200,7 @@ int ff802usb_handle_sysex(const uint8_t *msg, size_t len, struct ff802usb_info *
 	info->replies++;
 
 	if (subid == 0) {
+		info->reg_packets++;
 		for (size_t i = 0; i < n_words; i++) {
 			uint32_t w = get_word(p + 5 * i);
 			unsigned int reg = (w >> 16) & 0x7fff, val = w & 0xffff;
@@ -206,6 +208,8 @@ int ff802usb_handle_sysex(const uint8_t *msg, size_t len, struct ff802usb_info *
 				info->reg_val[reg] = (uint16_t)val;
 				info->reg_seen[reg / 8] |= (uint8_t)(1u << (reg % 8));
 			}
+			if (info->m->dump_end && reg == info->m->dump_end)
+				info->dump_ended = true;
 			if (reg == info->m->clock_reg)
 				info->clock = (int)val;
 			else if (reg == info->m->rate_reg)
@@ -303,7 +307,10 @@ struct ff802usb {
 	bool touched;               /* any of them */
 	struct timespec last_sent;  /* the last setting sync_mix sent */
 	bool dump_asked;            /* a dump for the check is on its way */
-	struct timespec dump_time;
+	struct timespec dump_time;  /* when it was asked for */
+	unsigned int seen_regs;     /* info.reg_packets at the last look */
+	bool dump_came;             /* some of it has arrived, the last part at last_regs */
+	struct timespec last_regs;
 	int verify_round;           /* checks since the last one that found nothing to resend */
 	uint16_t reg_val[FFUSB_N_REGS];
 	uint8_t reg_seen[FFUSB_N_REGS / 8];
@@ -767,6 +774,9 @@ int ffusb_verify_start(void *h)
 {
 	struct ff802usb *f = h;
 	memset(f->reg_seen, 0, sizeof(f->reg_seen));
+	f->info.dump_ended = false;
+	f->dump_came = false;
+	f->seen_regs = f->info.reg_packets;
 	f->budget = FF802USB_MSG_LEN;
 	int r = write_reg(f, f->m->dump);
 	if (r < 0)
@@ -776,11 +786,32 @@ int ffusb_verify_start(void *h)
 	return 0;
 }
 
+/* Has the dump for the check come to its end? Called on every meter read. */
+static bool dump_done(struct ff802usb *f)
+{
+	long asked = ms_since(&f->dump_time);
+	if (f->info.reg_packets != f->seen_regs) {
+		f->seen_regs = f->info.reg_packets;
+		f->dump_came = true;
+		clock_gettime(CLOCK_MONOTONIC, &f->last_regs);
+	}
+	if (asked < FFUSB_DUMP_MIN_MS)
+		f->info.dump_ended = false;     /* the end of a dump asked for before this one */
+	if (asked >= FFUSB_DUMP_TIMEOUT_MS)
+		return true;
+	if (f->m->dump_end)
+		return f->info.dump_ended;
+	return f->dump_came && ms_since(&f->last_regs) >= FFUSB_DUMP_QUIET_MS;
+}
+
 /* What the unit reported for a register word, against the word that was sent: 1 the same, 0
  * other, -1 not reported. */
 static int reported_as(const struct ff802usb *f, uint32_t word)
 {
+	const struct ffusb_model *m = f->m;
 	unsigned int reg = (word >> 16) & 0x7fff;
+	if (reg >= m->room_reg && reg < (unsigned int)m->room_reg + m->room_n)
+		reg += m->room_report - m->room_reg;
 	if (!(f->reg_seen[reg / 8] & (1u << (reg % 8))))
 		return -1;
 	return f->reg_val[reg] == (word & 0xffff);
@@ -861,8 +892,11 @@ static int meters(void *h, struct ofm_shm *s)
 	}
 
 	/* the unit does not announce a clock source change, so read it back once it has settled
-	 * (and not just from the dump at open, which comes before the source is set) */
-	if (f->clock_dump_due && ms_since(&f->clock_written) > CLOCK_READBACK_MS) {
+	 * (and not just from the dump at open, which comes before the source is set). Setting it
+	 * also calls for a check, and one dump does for both: a second request would make the unit
+	 * start the dump again. */
+	bool clock_settled = ms_since(&f->clock_written) > CLOCK_READBACK_MS;
+	if (f->clock_dump_due && clock_settled && !(ffusb_auto_verify && f->touched)) {
 		f->clock_dump_due = false;
 		f->budget = FF802USB_MSG_LEN;
 		write_reg(f, f->m->dump);
@@ -870,13 +904,15 @@ static int meters(void *h, struct ofm_shm *s)
 
 	/* compare and resend, once the settings have stopped changing */
 	if (ffusb_auto_verify) {
-		if (f->dump_asked && ms_since(&f->dump_time) >= FFUSB_DUMP_WAIT_MS)
-			ffusb_verify_finish(f);
-		else if (f->touched && !f->dump_asked &&
-			 ms_since(&f->last_sent) >= FFUSB_SETTLE_MS) {
+		if (f->dump_asked) {
+			if (dump_done(f))
+				ffusb_verify_finish(f);
+		} else if (f->touched && ms_since(&f->last_sent) >= FFUSB_SETTLE_MS &&
+			   (!f->clock_dump_due || clock_settled)) {
 			int r = ffusb_verify_start(f);
 			if (r < 0)
 				return r;
+			f->clock_dump_due = false;
 		}
 	}
 
