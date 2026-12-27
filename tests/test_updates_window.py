@@ -285,6 +285,29 @@ class UpdatesWindowTest(WindowCase):
         self.assertEqual(panel.findChildren(QTimer), [])
         self.check.assert_not_called()
 
+    def test_a_deb_opens_the_download_page_of_a_newer_release(self):
+        from openface_mixer import settings_panel
+        with mock.patch.object(updater, "install_source", lambda: None), \
+                mock.patch.object(updater, "deb_download", lambda: True):
+            panel = self.new_panel()
+        self.assertTrue(panel.channel.isHidden())       # no branches to follow
+        self.assertFalse(panel.auto_check.isHidden())
+        self.assertFalse(panel.update_btn.isHidden())
+        with mock.patch.object(updater, "check_download", side_effect=[None, "0.5.0"]), \
+                mock.patch.object(settings_panel.QDesktopServices, "openUrl") as opened:
+            panel.update_btn.click()
+            self.idle(panel)
+            self.assertEqual(panel.update_label.text(), "Openface Mixer is up to date.")
+            panel.update_btn.click()
+            self.idle(panel)
+            self.assertIn("Version 0.5.0 is available", panel.update_label.text())
+            self.assertEqual(panel.update_btn.text(), "Open the download page…")
+            opened.assert_not_called()
+            panel.update_btn.click()
+        self.assertEqual(opened.call_args.args[0].toString(), updater.DOWNLOAD_PAGE)
+        self.check.assert_not_called()
+        self.update.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,8 +110,9 @@ class InstallTest(ScriptTest):
                       (usr / "lib/systemd/user/openface-mixer-engine.service").read_text())
         self.assertIn('\nExecStart="/usr/bin/openface-mixer-engine" --device %i\n',
                       (usr / "lib/systemd/user/openface-mixer-engine@.service").read_text())
-        self.assertIn('PYTHONPATH="/usr/share/openface-mixer$',
-                      (usr / "bin/openface-mixer").read_text())
+        launcher = (usr / "bin/openface-mixer").read_text()
+        self.assertIn('PYTHONPATH="/usr/share/openface-mixer$', launcher)
+        self.assertIn(" exec /usr/bin/python3 -m openface_mixer ", launcher)
         # only files are staged: no services, no root, nothing in the builder's home
         self.assertEqual(calls, [])
         self.assertFalse(self.home.exists())

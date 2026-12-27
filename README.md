@@ -150,7 +150,11 @@ Compliant mode. Live hardware meters require the `snd-usb-babyface-pro` driver i
 
 ## Installation
 
-On Arch, CachyOS, Debian, Ubuntu, Fedora or openSUSE:
+On Debian 13, Ubuntu 24.04 and newer, or Mint 22, download the `.deb` for your system from the
+[latest release](https://github.com/thomas-nelson23/Openface-Mixer/releases/latest) and open it,
+or see [which one to take](docs/INSTALL.md#debian-ubuntu-and-mint-packages).
+
+To follow development, or on Arch, CachyOS, Debian, Ubuntu, Fedora or openSUSE:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/thomas-nelson23/Openface-Mixer/main/scripts/get.sh | bash

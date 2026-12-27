@@ -3,8 +3,8 @@
 # build/runtime packages are missing (installed with pacman, apt, dnf or zypper) or the udev
 # rules are new.
 #
-# With DESTDIR set it only stages the files for a package (packaging/aur): the units and udev
-# rules go under PREFIX as well, and nothing on the running system is touched.
+# With DESTDIR set it only stages the files for a package (packaging/aur, packaging/deb): the
+# units and udev rules go under PREFIX as well, and nothing on the running system is touched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -128,9 +128,12 @@ fill packaging/openface-mixer.desktop "$DESTDIR$PREFIX/share/applications/openfa
 install -Dm644 openface_mixer/openface-mixer.svg "$DESTDIR$PREFIX/share/icons/hicolor/scalable/apps/openface-mixer.svg"
 fill packaging/openface-mixer-engine.service "$DESTDIR$UNIT_DIR/openface-mixer-engine.service"
 fill packaging/openface-mixer-engine@.service "$DESTDIR$UNIT_DIR/openface-mixer-engine@.service"
+# a package's PySide6 belongs to the system's Python, whichever one is first on PATH
+python=python3
+if [ -n "$DESTDIR" ]; then python=/usr/bin/python3; fi
 cat > "$DESTDIR$PREFIX/bin/openface-mixer" <<SH
 #!/bin/sh
-PYTHONPATH="$SHARE\${PYTHONPATH:+:\$PYTHONPATH}" exec python3 -m openface_mixer "\$@"
+PYTHONPATH="$SHARE\${PYTHONPATH:+:\$PYTHONPATH}" exec $python -m openface_mixer "\$@"
 SH
 chmod 755 "$DESTDIR$PREFIX/bin/openface-mixer"
 

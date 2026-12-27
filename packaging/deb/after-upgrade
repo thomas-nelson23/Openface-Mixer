@@ -1,0 +1,10 @@
+#!/bin/sh
+# Run by the package's postinst as each logged-in user, through their systemd: rewrite each saved
+# mix's engine files the way this version does, then restart the engines that are running. The
+# same as scripts/install.sh does after an update from a checkout.
+PYTHONPATH=/usr/share/openface-mixer /usr/bin/python3 -c '
+from openface_mixer.config import refresh_engine_files
+refresh_engine_files()
+'
+systemctl --user daemon-reload
+systemctl --user try-restart 'openface-mixer-engine*'

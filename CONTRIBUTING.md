@@ -50,10 +50,10 @@ openface_mixer/         Python GUI package (run with `python3 -m openface_mixer`
   settings_panel.py     right-hand hardware / engine panel
   recorder.py           the recorder's logic: armed strips, a take's tracks, files and folder (no Qt)
   record_controls.py    Record, the running time and the recordings folder in the top bar; runs the recorder
-  updater.py            the Updates section's work: check and update the checkout it was installed from, to the newest release, the latest main or dev (no Qt)
+  updater.py            the Updates section's work: check and update the checkout it was installed from, to the newest release, the latest main or dev; a .deb only looks for a newer release (no Qt)
   theme.py              colours, bundled fonts and the Qt stylesheet
   fonts/                Sora, JetBrains Mono, Michroma (SIL OFL)
-packaging/              .desktop file, systemd user units, udev rules; aur/ has the Arch package recipe
+packaging/              .desktop file, systemd user units, udev rules; aur/ has the Arch package recipe, deb/ builds and tests the .deb files
 scripts/                install.sh / uninstall.sh (user install to ~/.local, or staged for a package with DESTDIR)
 docs/                   ARCHITECTURE.md (how it fits together), HARDWARE.md (device notes)
 tests/                  unittest suite for the Qt-free modules, the install scripts, and an offscreen GUI smoke test;
@@ -121,6 +121,12 @@ A release is a tag named `vMAJOR.MINOR.PATCH` on a commit of `main`:
    to the version and its date and start a new empty *Unreleased* above it. Merge that.
 2. On an up-to-date `main`, tag that commit and push the tag:
    `git tag v0.4.0 && git push origin v0.4.0`.
+
+The *Packages* workflow then builds the `.deb` files from the tag, tries them on Debian and Ubuntu,
+and publishes a GitHub release with them, with that version's part of `CHANGELOG.md` as its text.
+It refuses a tag that doesn't match `__version__` or isn't on `main`. It also builds the packages
+for pull requests that change the packaging and for every push to `dev` and `main`, to download
+from the run's page.
 
 The app compares the three numbers, so `v0.10.0` is newer than `v0.9.0`. It ignores tags of any
 other form (`v0.5.0-rc1`) and tags on commits that are not on `main`, and it never moves an

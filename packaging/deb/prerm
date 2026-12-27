@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    for dir in /run/user/*; do
+        [ -S "$dir/systemd/private" ] || continue
+        systemctl --user --machine="${dir##*/}@" stop 'openface-mixer-engine*' || true
+    done
+fi
+if command -v py3clean >/dev/null; then
+    py3clean -p openface-mixer
+fi
+
+exit 0

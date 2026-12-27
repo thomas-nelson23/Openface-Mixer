@@ -6,8 +6,8 @@ import html
 import re
 import threading
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -1310,10 +1310,14 @@ class SettingsPanel(QWidget):
         ul.setColumnStretch(1, 1)
         lay.addWidget(box)
         self._update_result.connect(self._update_finished)
-        if self._source is None:
+        self._deb = self._source is None and updater.deb_download()
+        if self._source is None:        # a package has no branches to follow
+            channel_key.setVisible(False)
+            self.channel.setVisible(False)
+        if self._source is None and not self._deb:
             self.update_label.setText(updater.manual_hint())
-            for w in (channel_key, self.channel, self.auto_check, self.update_btn):
-                w.setVisible(False)
+            self.auto_check.setVisible(False)
+            self.update_btn.setVisible(False)
         else:
             QTimer(self, singleShot=True, interval=self.STARTUP_CHECK_MS,
                    timeout=self._startup_check).start()
@@ -1359,6 +1363,8 @@ class SettingsPanel(QWidget):
         what = f"version {release}" if release else f"{len(changes)} update(s)"
         if not self._waiting():
             self._run_update_step("check")
+        elif self._deb:
+            QDesktopServices.openUrl(QUrl(updater.DOWNLOAD_PAGE))
         elif switch:
             name = updater.channel(self.channel.currentData())[0]
             if ask(self, "Update Openface Mixer",
@@ -1377,10 +1383,13 @@ class SettingsPanel(QWidget):
     def _run_update_step(self, step):
         """Check ("quiet": the one at startup, which keeps a failure to itself) or update, on
         a thread; _update_finished gets the result."""
-        src, installed = self._source
+        src, installed = self._source or (None, None)
         _name, branch, releases = updater.channel(self.channel.currentData())
 
         def check():
+            if self._deb:
+                release = updater.check_download()
+                return release, [f"Version {release}"] if release else [], None
             release, changes = updater.check(src, installed, releases=releases,
                                              quiet=step == "quiet", branch=branch)
             return release, changes, (branch if updater.branch_of(src) != branch else None)
@@ -1424,6 +1433,10 @@ class SettingsPanel(QWidget):
         self._pending = release, changes, switch
         if switch and not changes:
             self.update_label.setText(f"Switches to the {html.escape(switch)} branch.")
+        elif changes and self._deb:
+            self.update_label.setText(
+                f"Version {release} is available. Download the .deb for your system and install "
+                "it over this one; your mixes stay.")
         elif changes:
             head = (f"Switches to the {html.escape(switch)} branch, with:" if switch else
                     f"Version {release} is available:" if release else
@@ -1435,6 +1448,7 @@ class SettingsPanel(QWidget):
             self.update_label.setText(self.UPDATE_PROMPT if quiet else
                                       "Openface Mixer is up to date.")
         self.update_btn.setText("Switch and restart…" if switch else
+                                "Open the download page…" if changes and self._deb else
                                 "Update and restart…" if changes else "Check for updates")
         self.update_waiting.emit(self._waiting())
 

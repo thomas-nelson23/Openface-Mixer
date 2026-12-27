@@ -8,13 +8,17 @@ main, or to main itself for people who chose the latest changes and while there 
 A preview channel follows another branch (CHANNELS): choosing it switches the checkout to that
 branch, and choosing Releases or Latest changes again switches it back to main.
 A copy installed by a distribution package has "package" there and is left to its package
-manager.
+manager. The .deb files from GitHub (packaging/deb) have "deb": no repository updates those, so
+the app looks for a newer release and opens its download page.
 """
+import json
 import os
 import re
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from . import __version__
@@ -33,6 +37,8 @@ CHANNELS = (
 # on the old branch, follow the new one.
 RENAMED = {"desktop-audio": "dev"}
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+GITHUB_LATEST = "https://api.github.com/repos/thomas-nelson23/Openface-Mixer/releases/latest"
+DOWNLOAD_PAGE = "https://github.com/thomas-nelson23/Openface-Mixer/releases/latest"
 KEEP_BACKUPS = 3             # config backups kept, one is made before every update
 
 
@@ -49,11 +55,20 @@ def install_source():
     return (Path(path), commit) if (Path(path) / ".git").exists() else None
 
 
-def packaged():
+def _package():
     try:
-        return SOURCE_FILE.read_text().strip() == "package"
+        return SOURCE_FILE.read_text().strip()
     except OSError:
-        return False
+        return ""
+
+
+def packaged():
+    return _package() in ("package", "deb")
+
+
+def deb_download():
+    """This copy is a .deb from GitHub's releases, which no package repository updates."""
+    return _package() == "deb"
 
 
 def manual_hint():
@@ -83,6 +98,23 @@ def _releases(src, tip, timeout=60):
     """The release tags at or below the commit tip, the newest version last."""
     tags = _git(src, "tag", "--list", "v*", "--merged", tip, timeout=timeout).split()
     return sorted(filter(_release_number, tags), key=_release_number)
+
+
+def check_download():
+    """The newest release on GitHub if it is newer than this copy, else None."""
+    request = urllib.request.Request(GITHUB_LATEST, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "openface-mixer"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as reply:
+            tag = json.load(reply)["tag_name"]
+    except urllib.error.HTTPError as e:
+        if e.code == 404:       # no release yet
+            return None
+        raise UpdateError(f"GitHub: {e}") from e
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise UpdateError(f"GitHub: {e}") from e
+    newest = _release_number(tag) if isinstance(tag, str) else None
+    return tag[1:] if newest and newest > _release_number(f"v{__version__}") else None
 
 
 def channel(key):

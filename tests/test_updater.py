@@ -1,8 +1,11 @@
+import io
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -175,8 +178,33 @@ class UpdaterTest(unittest.TestCase):
             self.assertTrue(updater.packaged())
             self.assertIsNone(updater.install_source())
             self.assertIn("package manager", updater.manual_hint())
+            self.assertFalse(updater.deb_download())
+            f.write_text("deb\n")           # what packaging/deb/build-deb.sh writes
+            self.assertTrue(updater.packaged())
+            self.assertTrue(updater.deb_download())
+            self.assertIsNone(updater.install_source())
             f.write_text(f"{self.src}\n{self.installed}\n")
             self.assertFalse(updater.packaged())
+
+    def test_a_deb_looks_for_a_newer_release(self):
+        def latest(reply):
+            with mock.patch.object(updater, "__version__", "0.9.0"), \
+                    mock.patch("urllib.request.urlopen", side_effect=[reply]):
+                return updater.check_download()
+
+        def tag(name):
+            return io.BytesIO(json.dumps({"tag_name": name}).encode())
+
+        def http(code):
+            return urllib.error.HTTPError(updater.GITHUB_LATEST, code, "no", {}, None)
+        self.assertEqual(latest(tag("v0.10.0")), "0.10.0")
+        for name in ("v0.9.0", "v0.8.9", "v1.0.0-rc1", None):
+            self.assertIsNone(latest(tag(name)))
+        self.assertIsNone(latest(http(404)))        # nothing released yet
+        for failure in (http(403), OSError("no network"), io.BytesIO(b"<html>"),
+                        io.BytesIO(b"[]")):
+            with self.assertRaises(updater.UpdateError):
+                latest(failure)
 
     def test_check_and_update(self):
         self.assertEqual(updater.check(self.src, self.installed), (None, []))
