@@ -94,6 +94,7 @@ class InstallTest(ScriptTest):
             "usr/bin/openface-mixer-recorder",
             "usr/lib/systemd/user/openface-mixer-engine.service",
             "usr/lib/systemd/user/openface-mixer-engine@.service",
+            "usr/lib/udev/rules.d/70-rme-babyface-pro.rules",
             "usr/lib/udev/rules.d/70-rme-digiface.rules",
             "usr/lib/udev/rules.d/70-rme-fireface.rules",
             "usr/share/applications/openface-mixer.desktop",
@@ -141,7 +142,7 @@ class InstallTest(ScriptTest):
         self.assertFalse([c for c in calls if " enable " in c or " restart " in c])
         self.assertIn(f"systemctl --user disable --now {DIGIFACE}", calls)
 
-        rules = [r for r in ("70-rme-digiface.rules", "70-rme-fireface.rules")
+        rules = [r for r in ("70-rme-digiface.rules", "70-rme-babyface-pro.rules", "70-rme-fireface.rules")
                  if Path("/etc/udev/rules.d", r).exists()]
         if rules and os.access("/etc/udev/rules.d", os.W_OK):
             self.skipTest("uninstall.sh would remove this machine's udev rules")

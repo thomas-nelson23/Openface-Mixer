@@ -1,6 +1,7 @@
 # Openface Mixer
 
 A TotalMix-style mixer and control panel for the **RME Digiface USB**, the
+**RME Babyface Pro and Pro FS** (ALSA hardware mixer), the
 **RME Fireface 802** (FireWire, or USB in Class Compliant mode), the **RME Fireface UFX**
 (FireWire or USB in Class Compliant mode), the **RME Fireface UCX II, UFX II, UFX III and UFX+**
 (USB in Class Compliant mode), the **RME Fireface 800 and 400** (FireWire), and the **RME HDSPe RayDAT, AIO, AIO Pro and AES**
@@ -14,7 +15,11 @@ RME's TotalMix only runs on Windows and macOS. Linux streams audio to these inte
 `snd-fireface` for the 802, UFX, 800 and 400 over FireWire, `snd-hdspm` or `snd-hdspe` for the HDSPe
 cards), but nothing gave them the TotalMix workflow. Openface Mixer drives the interface's own
 DSP mixer, over USB or FireWire on the Firefaces and the Digiface and through the kernel driver
-on the HDSPe cards, with the familiar TotalMix workflow.
+on the HDSPe cards and Babyface Pro series.
+
+For the [Babyface Pro and Pro FS](docs/HARDWARE.md#rme-babyface-pro-and-pro-fs), select
+the **Pro Audio** profile in PipeWire for multichannel audio. Both models support Class
+Compliant mode. Live hardware meters require the `snd-usb-babyface-pro` driver in proprietary mode.
 
 - **Mixer view:** Hardware Inputs, Playback and Hardware Outputs, one row each.
   Pick an output, and the input and playback faders set the submix sent to it.
@@ -70,7 +75,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   the view under a name; click a filled slot to bring it back. A layout never changes the mix
   (a strip it hides has its solo switched off). Layouts are saved per device.
 - **Meters like TotalMix:** the bright bar is the RMS level and the dimmer bar above it the
-  peak, on interfaces that report RMS (Digiface, USB Firefaces, and HDSPe inputs and
+  peak, on interfaces that report RMS (Digiface, Babyface Pro and Pro FS in proprietary
+  mode, USB Firefaces, and HDSPe inputs and
   playback; the FireWire Firefaces show peak only). On the View tab, *Show RMS level*
   switches the RMS bar off, *Peak hold* sets how long the peak line stays, and on the HDSPe
   cards *Clip after* sets how many full-scale samples in a row light the clip light. These are

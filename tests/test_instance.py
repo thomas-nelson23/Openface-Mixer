@@ -388,8 +388,8 @@ class DeviceListTest(WindowCase):
             shown = [box.itemText(i) for i in range(box.count())]
             box.hidePopup()
             self.settle()
-        self.assertEqual(shown[:3], ["RME Digiface USB (connected)", "RME Fireface 802",
-                                     "RME Fireface 802 (USB) (connected)"])
+        marked = {DEVICES["digiface"].name, DEVICES["ff802usb"].name}
+        self.assertEqual(shown, [n + " (connected)" if n in marked else n for n in names])
         self.assertEqual([t.replace(" (connected)", "") for t in shown], names)  # same order
         self.assertEqual([box.itemText(i) for i in range(box.count())], names)
         self.assertEqual(box.currentText(), "RME Digiface USB")

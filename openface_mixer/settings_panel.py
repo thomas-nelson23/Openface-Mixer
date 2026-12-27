@@ -1,6 +1,7 @@
 """The settings window: a landscape window with tabs down its left side (Interface, Control
 Room, Desktop Audio, View, Remote Control, Mix Files, About) and a status strip along the
 bottom. The sections are built as boxes and placed on the tabs' pages by title (PLACE)."""
+import errno
 import html
 import re
 import threading
@@ -287,6 +288,8 @@ def hw_state(dev, state):
 def hw_words(dev, state):
     """(the words of the Hardware mixer row, what to do about it or "")."""
     short = dev.name.replace("RME ", "")
+    if dev.key == "babyfacepro" and state == "wrong-driver":
+        return "Check driver", "The Babyface Pro mixer controls do not match a supported ALSA driver."
     hint = dev.missing_hint() if state == "no-device" else ""
     return {
         "starting": ("Connecting…", ""),
@@ -595,6 +598,15 @@ class SettingsPanel(QWidget):
             self._build_former(lay)
         elif dev.family == "hdspe":
             self._build_hdspe(lay)
+        elif dev.key == "babyfacepro":
+            clock = Section("CLOCK")
+            self.clock_grid = QGridLayout(clock)
+            note = QLabel("Use the Pro Audio profile for all channels. In proprietary mode keep "
+                          "playback and optical sources stereo. The driver only routes left to "
+                          "left and right to right for these pairs.")
+            note.setWordWrap(True)
+            self.clock_grid.addWidget(note, 0, 0, 1, 2)
+            lay.addWidget(clock)
         else:
             self._build_digiface(lay)
         self._build_pw_clock(self.clock_grid)
@@ -1908,8 +1920,12 @@ class SettingsPanel(QWidget):
             self.eng_btn.setText("Start engine")
             return
         value, note = hw_state(self.dev, status["hw"])
+        if self.dev.key == "babyfacepro" and status["hw"] == "active" and status.get("dev_status"):
+            note = ("Some playback or optical sends cross left and right channels. "
+                    "The proprietary driver skips those sends. Link the source as stereo "
+                    "or use Class Compliant mode.")
         self.hw_label.setText(value)
-        self.use_btn.setVisible(status["hw"] == "wrong-driver")
+        self.use_btn.setVisible(self.dev.family == "hdspe" and status["hw"] == "wrong-driver")
         if status["hw"] in ("active", "no-nodes"):
             limit = f" of {self.dev.max_routes}" if self.dev.max_routes else ""
             self.routes_label.setText(f"{status['hw_nodes']}{limit}")
@@ -1919,7 +1935,19 @@ class SettingsPanel(QWidget):
             self.routes_label.setText("—")
         self.eng_label.setText(light(CYAN, "Running") if status["processing"] else
                                light(RED, "Not responding"))
-        self.show_status_note(note)
+        meter_note = ""
+        if self.dev.key == "babyfacepro" and status["hw"] == "active" and not status["hw_levels"]:
+            error = status.get("dev_status2")
+            if error == errno.ENOTSUP:
+                meter_note = "Hardware meters require proprietary mode with snd-usb-babyface-pro."
+            elif error in (errno.EACCES, errno.EPERM):
+                meter_note = ("Hardware meters need USB access. Install the "
+                              "<tt>70-rme-babyface-pro.rules</tt> udev rule and reconnect the interface.")
+            elif error == errno.EBUSY:
+                meter_note = "Another program is using the USB meter interface. Close it to resume metering."
+            elif error:
+                meter_note = "Waiting for hardware meter data. The mixer is still active."
+        self.show_status_note(note, meter_note)
         self.eng_btn.setText("Restart engine")
 
     def update_profile(self, name, profile, has_in):

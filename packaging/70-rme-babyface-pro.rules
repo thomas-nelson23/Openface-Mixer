@@ -1,0 +1,2 @@
+# Babyface Pro / Pro FS in proprietary mode, USB interface 1 carries the meters.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2a39", ATTR{idProduct}=="3fc0", GROUP="audio", MODE="0660", TAG+="uaccess"

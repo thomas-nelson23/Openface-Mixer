@@ -27,7 +27,7 @@ echo "Removed. Saved mixes and presets are still in $CONFIG/openface-mixer (dele
 
 # The udev rules belong to root.
 rules=()
-for rule in /etc/udev/rules.d/70-rme-digiface.rules /etc/udev/rules.d/70-rme-fireface.rules; do
+for rule in /etc/udev/rules.d/70-rme-{digiface,babyface-pro,fireface}.rules; do
     [ -e "$rule" ] && rules+=("$rule")
 done
 if ((${#rules[@]})); then

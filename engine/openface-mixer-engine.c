@@ -18,7 +18,7 @@
  *
  * Options:
  *   --device KEY    digiface (default), ff802, ufxfw, ff802usb, ucx2, ufx, ufx2, ufx3, ufxplus, ff800,
- *                   ff400, raydat, aio, aiopro or aes
+ *                   ff400, babyfacepro, raydat, aio, aiopro or aes
  *   --no-sink       do not create PipeWire nodes
  *   --no-autolink   legacy test option; do not link PipeWire nodes
  */
@@ -403,7 +403,8 @@ static int shm_setup(struct data *d)
 		config_path(d, "matrix.bin", path, sizeof(path));
 		int r = ofm_matrix_load(s, path);
 		if (r < 0)
-			ofm_matrix_default(s);
+			/* the kernel driver already has a Digiface at 0 dB, playback n to output n */
+			ofm_matrix_default(s, !is_digiface(d));
 		if (r == -ENOENT)
 			fprintf(stderr, "openface-mixer: no %s yet, using the default routing\n", path);
 		else if (r < 0)
@@ -2344,6 +2345,7 @@ int main(int argc, char *argv[])
 		&ofm_backend_ufx, &ofm_backend_ufx2, &ofm_backend_ufx3, &ofm_backend_ufxplus,
 		&ofm_backend_ff800, &ofm_backend_ff400, &ofm_backend_raydat, &ofm_backend_aio,
 		&ofm_backend_aiopro, &ofm_backend_aes,
+		&ofm_backend_babyfacepro,
 	};
 	d.be = &ofm_backend_digiface;
 	for (int i = 1; i < argc; i++) {

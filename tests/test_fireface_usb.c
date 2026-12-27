@@ -50,16 +50,23 @@ static struct {
 static int n_sent;
 static long port_room;         /* what the MIDI output buffer can take */
 static int port_err;           /* what every write answers (0 = sent) */
+static bool keepalives_apart;  /* count keep-alives in n_primers, not in sent[] */
+static int n_primers;          /* keep-alives counted apart */
 
 static int fake_write(struct ff802usb *f, const uint8_t *msg, size_t len)
 {
 	if (port_err)
 		return port_err;
+	uint32_t word = 0;
+	for (int i = 0; len == FF802USB_MSG_LEN && i < 5; i++)
+		word |= (uint32_t)msg[6 + i] << (7 * i);
+	if (keepalives_apart && msg[5] == 0 && (word >> 16 & 0x7fff) == FF802USB_REG_SERIAL) {
+		n_primers++;
+		return 0;
+	}
 	if (n_sent < MAX_SENT) {
 		sent[n_sent].subid = msg[5];
-		sent[n_sent].word = 0;
-		for (int i = 0; len == FF802USB_MSG_LEN && i < 5; i++)
-			sent[n_sent].word |= (uint32_t)msg[6 + i] << (7 * i);
+		sent[n_sent].word = word;
 	}
 	n_sent++;
 	return 0;
@@ -79,8 +86,12 @@ static int send_all(const struct ofm_backend *be, void *h, struct ofm_shm *s, bo
 	port_room = per_tick * FF802USB_MSG_LEN + FF802USB_MSG_LEN - 1;
 	for (int before = -1; n_sent != before && calls < MAX_SENT; calls++, full = false) {
 		before = n_sent;
+		int primers = n_primers;
 		check("sync", be->sync(h, s, full), 0);
-		check("no more than the buffer takes", n_sent - before <= per_tick, 1);
+		check("no more than the buffer takes",
+		      n_sent - before + n_primers - primers <= per_tick, 1);
+		check("a group starts with a keep-alive when there is room for it",
+		      n_primers - primers, n_sent > before && per_tick > 1);
 	}
 	check("the send comes to an end", calls < MAX_SENT, 1);
 	return calls;
@@ -107,10 +118,12 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 
 	/* the first sync after open: every crosspoint, each output's volume after its crosspoints,
 	 * then the settings in slot order. The unit can't be asked what it has. */
-	n_sent = 0;
+	keepalives_apart = true;
+	n_sent = n_primers = 0;
 	port_room = 1 << 20;
 	check("first sync", be->sync(h, &s, true), 0);
 	check("everything sent", n_sent, full);
+	check("after one keep-alive first (issue #90)", n_primers, 1);
 	check("first: input 1 to output 1, off", sent[0].word,
 	      ff802_parity(ffusb_mix_cmd(m, 0, 0, 0.0f)));
 	check("playback 1 to output 1", sent[m->n_src_in].word,
@@ -132,9 +145,9 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	}
 
 	/* nothing changed: nothing is sent */
-	n_sent = 0;
+	n_sent = n_primers = 0;
 	check("idle sync", be->sync(h, &s, false), 0);
-	check("idle sync is silent", n_sent, 0);
+	check("idle sync is silent", n_sent + n_primers, 0);
 
 	/* a changed gain, a changed setting: just those */
 	s.gain[1][2] = 1.0f;
@@ -172,7 +185,8 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 		n_sent = 0;
 		int calls = send_all(be, h, &s, true, per_tick);
 		check("the whole resend", n_sent, full);
-		check("ticks it took", calls, (full + per_tick - 1) / per_tick + 1);
+		int each = per_tick > 1 ? per_tick - 1 : 1;     /* a keep-alive takes one place */
+		check("ticks it took", calls, (full + each - 1) / each + 1);
 		for (int i = 0; i < full && i < n_sent; i++)
 			if (sent[i].word != whole[i]) {
 				check("same messages in the same order", sent[i].word, whole[i]);
@@ -182,8 +196,9 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	/* no room at all: nothing goes out, nothing is lost */
 	n_sent = 0;
 	port_room = FF802USB_MSG_LEN - 1;
+	n_primers = 0;
 	check("full buffer", be->sync(h, &s, true), 0);
-	check("nothing sent into a full buffer", n_sent, 0);
+	check("nothing sent into a full buffer", n_sent + n_primers, 0);
 	check("then everything", (send_all(be, h, &s, false, 500), n_sent), full);
 	/* a change during a resend goes out in its place, not ahead of what waits before it */
 	n_sent = 0;
@@ -195,6 +210,7 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	check("the changed setting in its slot", sent[full - 3].word, ff802_parity(0x3d200002));
 
 	/* the meter read asks for the levels and sends the keep-alive, counting 0 to 15 */
+	keepalives_apart = false;
 	n_sent = 0;
 	for (int i = 0; i < 17; i++)
 		check("no levels have come", be->meters(h, &s), -ETIMEDOUT);
@@ -203,6 +219,88 @@ static void check_sends(const struct ofm_backend *be, const struct ffusb_model *
 	check("then the keep-alive", sent[1].word, ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16));
 	check("counting up", sent[31].word, ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16 | 15));
 	check("and around", sent[33].word, ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16));
+	/* the keep-alive ahead of a group is the last one again */
+	n_sent = 0;
+	s.dev_cmd[7] = 0x00410125;
+	check("a change after the meter reads", be->sync(h, &s, false), 0);
+	check("a keep-alive and the change", n_sent, 2);
+	check("the last keep-alive once more", sent[0].word,
+	      ff802_parity((uint32_t)FF802USB_REG_SERIAL << 16 | 0));
+	check("then the change", sent[1].word, ff802_parity(0x00410125));
+	s.dev_cmd[7] = 0x00410123;
+	be->destroy(h);
+}
+
+/* A register dump from the unit: words (reg << 16) | value. */
+static size_t dump_msg(uint8_t *msg, const uint32_t *words, size_t n)
+{
+	static const uint8_t head[] = { 0xf0, 0x00, 0x20, 0x0d, 0x10, 0x00 };
+	memcpy(msg, head, sizeof(head));
+	for (size_t i = 0; i < n; i++)
+		put_word(msg + 6 + 5 * i, ff802_parity(words[i]));
+	msg[6 + 5 * n] = 0xf7;
+	return 7 + 5 * n;
+}
+
+/* Compare and resend (issue #90): after the settings, the unit's dump is compared with them. */
+static void check_verify(const struct ofm_backend *be, const struct ffusb_model *m)
+{
+	static struct ofm_shm s;
+	static uint32_t words[OFM_N_OUT + 8];
+	static uint8_t msg[7 + 5 * (OFM_N_OUT + 8)];
+	const int n_src = m->n_src_in + m->n_out;
+	void *h = be->create();
+	size_t n;
+
+	memset(&s, 0, sizeof(s));
+	for (int o = 0; o < m->n_out; o++)
+		s.out_gain[o] = 1.0f;
+	s.gain[0][0] = 1.0f;
+	s.dev_cmd[0] = 0x3d200001;           /* reported back as sent */
+	s.dev_cmd[1] = 0x00410123;           /* reported back as something else: lost */
+	s.dev_cmd[2] = 0x00420001;           /* not in the dump */
+	keepalives_apart = true;
+	port_room = 1 << 20;
+	check("verify: first sync", be->sync(h, &s, true), 0);
+
+	/* the dump: the volumes and two of the settings */
+	n = 0;
+	for (int o = 0; o < m->n_out; o++)
+		words[n++] = ffusb_vol_cmd(m, o, 0);
+	words[n++] = 0x3d200001;
+	words[n++] = 0x00410000;
+	n_sent = 0;
+	check("verify: dump asked for", ffusb_verify_start(h), 0);
+	check("verify: one message", n_sent, 1);
+	check("verify: the dump request", sent[0].word, ff802_parity(m->dump));
+	ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+	check("verify: the lost and the unreported setting, and every gain once more",
+	      ffusb_verify_finish(h), 2 + m->n_out * n_src);
+	n_sent = 0;
+	send_all(be, h, &s, false, 500);
+	check("verify: they go again", n_sent, 2 + m->n_out * n_src);
+	check("verify: nothing else goes", (n_sent = 0, be->sync(h, &s, false), n_sent), 0);
+
+	/* the second check: the lost one arrived; what the dump doesn't have isn't sent a third
+	 * time, nor are the gains */
+	words[n - 1] = 0x00410123;
+	ffusb_verify_start(h);
+	ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+	check("verify: all there now", ffusb_verify_finish(h), 0);
+	check("verify: nothing left to check", (n_sent = 0, be->sync(h, &s, false), n_sent), 0);
+
+	/* a register the unit keeps reporting otherwise: sent again twice, then left */
+	s.dev_cmd[1] = 0x00410124;
+	be->sync(h, &s, false);
+	words[n - 1] = 0x00410000;
+	for (int round = 1; round <= 3; round++) {
+		ffusb_verify_start(h);
+		ffusb_take_sysex(h, msg, dump_msg(msg, words, n));
+		check("verify: resends a differing setting twice", ffusb_verify_finish(h),
+		      round < 3);
+		be->sync(h, &s, false);
+	}
+	check("verify: then gives up", (n_sent = 0, ffusb_verify_start(h), ffusb_verify_finish(h)), 0);
 	be->destroy(h);
 }
 
@@ -211,12 +309,16 @@ int main(void)
 	uint8_t msg[FF802USB_MSG_LEN];
 
 	ffusb_port = (struct ffusb_port){ fake_write, fake_room };
+	ffusb_auto_verify = false;      /* checked on its own, without waiting for the clock */
 	check_sends(&ofm_backend_ff802usb, &ff802usb_model);
 	check_sends(&ofm_backend_ucx2, &ucx2usb_model);
 	check_sends(&ofm_backend_ufx, &ufxusb_model);
 	check_sends(&ofm_backend_ufx2, &ufx2usb_model);
 	check_sends(&ofm_backend_ufx3, &ufx3usb_model);
 	check_sends(&ofm_backend_ufxplus, &ufxplususb_model);
+	check_verify(&ofm_backend_ff802usb, &ff802usb_model);
+	check_verify(&ofm_backend_ucx2, &ucx2usb_model);
+	check_verify(&ofm_backend_ufx3, &ufx3usb_model);
 
 	check("UFX+ card match", ofm_card_match("Fireface UFX+ (123)", ufxplususb_model.card), 1);
 	check("UFX II is not UFX+", ofm_card_match("Fireface UFX II", ufxplususb_model.card), 0);
@@ -285,7 +387,23 @@ int main(void)
 	check("gain unity", ff802usb_encode_gain(1.0f), 0x9000);
 	check("gain +6 dB", ff802usb_encode_gain(2.0f), 0xa000);
 	check("gain clamp", ff802usb_encode_gain(8.0f), 0xa000);
-	check("gain -6 dB", ff802usb_encode_gain(0.5f), 0x4000);
+	/* 0x4000 would be -0.5: the fine steps end just below */
+	check("gain -6 dB", ff802usb_encode_gain(0.5f), 0x8800);
+	check("gain that rounds to -6 dB", ff802usb_encode_gain(0.49999f), 0x8800);
+	check("gain below -6 dB", ff802usb_encode_gain(0.4999f), 0x3ffd);
+	check("inverted unity", ff802usb_encode_gain(-1.0f), 0xf000);
+	check("inverted +6 dB", ff802usb_encode_gain(-2.0f), 0xe000);
+	check("inverted -6 dB", ff802usb_encode_gain(-0.5f), 0xf800);
+	check("inverted -40 dB", ff802usb_encode_gain(-0.01f), 0x8000 - 328);
+	check("gain not a number", ff802usb_encode_gain(NAN), 0);
+
+	/* no faster than the unit's DSP works, whatever the MIDI buffer takes */
+	check("a tick", ffusb_paced_room(3968, 20000), 160 * FF802USB_MSG_LEN);
+	check("a long wait", ffusb_paced_room(3968, 2000000), 160 * FF802USB_MSG_LEN);
+	check("a tick that comes early", ffusb_paced_room(3968, 5000), 40 * FF802USB_MSG_LEN);
+	check("no time gone by", ffusb_paced_room(3968, 0), 0);
+	check("a nearly full buffer", ffusb_paced_room(100, 20000), 100);
+	check("a full buffer", ffusb_paced_room(-28, 20000), -28);
 	check("gain -40 dB", ff802usb_encode_gain(0.01f), 328);
 
 	check("rate 48k", ff802usb_rate(2), 48000);
