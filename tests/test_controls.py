@@ -738,6 +738,8 @@ class EffectsTest(WindowCase):
 
     def test_dynamics_colors_and_live_meter_marker(self):
         from openface_mixer.fx_panels import COMPRESSOR_COLOR, DYNAMICS_COLOR, EXPANDER_COLOR
+        self.w._meter_timer.stop()          # its update_meters would clear the levels set below
+        self.addCleanup(self.w._meter_timer.start)
         from openface_mixer.model import N_IN, N_OUT, N_SRC
         source, output = self.w.row_in.strips[0], self.w.row_out.strips[0]
         inp, outp = self.panel("dyn", source), self.panel("dyn", output)
