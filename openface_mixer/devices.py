@@ -8,9 +8,9 @@ import re
 import struct
 from pathlib import Path
 
-from . import fireface400, fireface800, fireface802, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
+from . import fireface400, fireface800, fireface802, hardware, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
 from .hardware import DIGIFACE_CARD, Hardware
-from .model import chan_label as digiface_chan_label, pair_label as digiface_pair_label
+from .model import N_SRC, chan_label as digiface_chan_label, pair_label as digiface_pair_label
 
 FIREWIRE_DEVICES = Path("/sys/bus/firewire/devices")
 USB_DEVICES = Path("/sys/bus/usb/devices")
@@ -36,6 +36,7 @@ class Device:
     max_routes = None        # hardware mixer crosspoint limit, or None (full matrix)
     alsa_card = None         # ALSA card short name holding its settings controls (Hardware)
     meter_rms = ()           # kinds ("in", "play", "out") whose RMS level the engine reports
+    fresh_outputs_off = True  # a new mix starts with every output off, see config.fresh_state()
     meter_overs = False      # the engine reports how many full-scale samples came in a row
 
     @property
@@ -103,6 +104,10 @@ class Device:
         """(configuration word, [DSP setting commands]) for the engine; (0, []) if none."""
         return 0, []
 
+    def finish_gains(self, st, gains):
+        """Changes the gain matrix (model.compute_matrix) in place just before it goes to the
+        engine, for settings that this interface can only do in its mixer."""
+
     def channel_has_settings(self, kind, c):
         """True if hardware channel c has TotalMix-style channel settings (the strip's ⚙)."""
         return False
@@ -117,12 +122,48 @@ class Device:
         return None
 
 
+class BabyfacePro(Device):
+    key = "babyfacepro"
+    name = "RME Babyface Pro / Pro FS"
+    bus = "USB"
+    phones_pairs = (1,)
+    meter_rms = ("in", "play", "out")
+
+    def present(self):
+        for path in hardware.ASOUND_CARDS.parent.glob("card*/usbid"):
+            try:
+                if path.read_text().strip().lower() == "2a39:3fb0":
+                    return True
+            except OSError:
+                continue
+        try:
+            return "]: BabyfacePro -" in hardware.ASOUND_CARDS.read_text()
+        except OSError:
+            return False
+
+    def missing_hint(self):
+        return "Use Class Compliant mode or install snd-usb-babyface-pro for proprietary mode."
+
+    def channels(self, kind, mode):
+        return list(range(4 + 8 // mode))
+
+    def chan_label(self, kind, c, mode):
+        if c >= 4:
+            return f"ADAT {c - 3}"
+        group = "PH" if kind != "in" and c >= 2 else "AN"
+        return f"{group} {c + 1}"
+
+    def pair_label(self, kind, c, mode):
+        return f"{self.chan_label(kind, c, mode)}/{self.chan_label(kind, c + 1, mode).split()[1]}"
+
+
 class Digiface(Device):
     key = "digiface"
     name = "RME Digiface USB"
     bus = "USB"
     phones_pairs = (16,)
     max_routes = 2048
+    fresh_outputs_off = False    # the kernel driver has already set its outputs to 0 dB
     meter_rms = ("in", "play", "out")
     alsa_card = DIGIFACE_CARD
 
@@ -259,6 +300,9 @@ class FirefaceUCX2(ClassCompliantUSB, FireWireDevice):
     name = "RME Fireface UCX II"
     proto = ucx2
     usb_card = ucx2.USB_CARD_NAME
+
+    def finish_gains(self, st, gains):
+        ucx2.apply_phase(st["hw"], gains, N_SRC)
 
     def channel_has_settings(self, kind, c):
         return ucx2.channel_has_settings(kind, c)
@@ -471,7 +515,7 @@ class HDSPeCard(Device):
 
 
 DEVICES = {d.key: d for d in (
-    Digiface(), Fireface802(), Fireface802USB(), FirefaceUCX2(), FirefaceUFX(),
+    Digiface(), BabyfacePro(), Fireface802(), Fireface802USB(), FirefaceUCX2(), FirefaceUFX(),
     FirefaceUFXFireWire(), FirefaceUFX2(), FirefaceUFX3(), FirefaceUFXPlus(),
     Fireface800(), Fireface400(),
     HDSPeCard(hdspe.MODELS["raydat"], "RME HDSPe RayDAT"),

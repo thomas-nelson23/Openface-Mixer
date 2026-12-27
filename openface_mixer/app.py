@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_ID, APP_NAME
-from . import arc, commands, config, control_room, fx, hdspe, osc_remote, recorder, sinks, tray
+from . import arc, babyface_pro, commands, config, control_room, fx, hdspe, osc_remote, recorder, sinks, tray
 from .channel_settings import ChannelSettings
 from .fx_panels import DynamicsPanel, EqPanel, FxUnitPanel, RoomEqPanel
 from .config import (
@@ -81,7 +81,11 @@ class MainWindow(QMainWindow):
         self.st, problem = load_state(dev)
         self._load_notice = {       # said once, when the window is first shown
             "backup": "The saved mix could not be read. The last good copy was loaded.",
-            "reset": "The saved mix was damaged. What could not be read was reset to the default.",
+            "reset": "The saved mix was damaged. What could not be read was reset to the default."
+                     + (" Every output is off: raise its fader to hear it."
+                        if dev.fresh_outputs_off else ""),
+            "new": "Every output starts off, so that nothing is suddenly loud. Raise an output's "
+                   "fader to hear it.",
         }.get(problem)
         if dev.family == "hdspe":
             self.hw.exact = self.st["hw"]["card"]      # one of several cards of the model
@@ -114,6 +118,8 @@ class MainWindow(QMainWindow):
         self._engine_timer = QTimer(self, timeout=self.poll_engine)
         self._hw_timer = QTimer(self, timeout=self.poll_hw)
         self._profile_timer = QTimer(self, timeout=self.poll_profile)
+        if dev.key == "babyfacepro":
+            self._panel_timer = QTimer(self, timeout=self.follow_panel)
 
         central = QWidget()
         outer = QHBoxLayout(central)
@@ -243,6 +249,9 @@ class MainWindow(QMainWindow):
         self.refresh_slots()
         self.ensure_engine()
         self.engine_status = self.engine.status()   # so the tray icon starts out right
+        if dev.key == "babyfacepro":
+            self.follow_panel()
+            self._panel_timer.start(40)  # the wheel also works while hidden in the tray
         self.push_matrix()
         self.apply_remote_settings()    # also starts the polls a hidden window needs
         self.setMinimumHeight(px(640))   # the width's minimum comes from the layout
@@ -768,9 +777,10 @@ class MainWindow(QMainWindow):
             self.push_matrix()
 
     # ---- recording
-    def record_plan(self):
-        """(tracks, names that can't be recorded) of a take started now: recorder.tracks()."""
-        return recorder.tracks(self.st, self.dev, self.mode, self.label, self.shown)
+    def record_plan(self, fmt="wav"):
+        """(tracks, names that can't be recorded) of a take started now, with files of format
+        fmt: recorder.tracks()."""
+        return recorder.tracks(self.st, self.dev, self.mode, self.label, self.shown, fmt)
 
     def set_record_arm(self, key, on):
         recorder.set_armed(self.st, key, on)
@@ -2614,14 +2624,18 @@ class MainWindow(QMainWindow):
         QApplication.quit()             # main() opens the window again with the workspace
 
     def reset_mix(self):
+        keep = self.dev.fresh_outputs_off       # 0 dB on every output could be much too loud
         if not ask(self, "Reset mix", "Reset all routing to the default (playback n → output n, "
-                   "no input monitoring, no groups)?", "Reset mix"):
+                   "no input monitoring, no groups)?"
+                   + (" The outputs keep their levels and mutes." if keep else ""), "Reset mix"):
             return
-        self.replace_mix(extract_mix(default_state(self.dev.phones_pair(1))),
-                         "Mix reset to default")
+        mix = extract_mix(config.fresh_state(default_state(self.dev.phones_pair(1)), self.dev))
+        if keep:
+            mix["out"] = extract_mix(self.st)["out"]
+        self.replace_mix(mix, "Mix reset to default")
 
     # ------------------------------------------------------------------ engine sync and saving
-    def push_matrix(self):
+    def push_matrix(self, *, panel=None):
         self.remember_send_levels()
         if self.dev.key in UFX_INPUT_DEVICES:
             self.refresh_global_fx_buttons()
@@ -2635,7 +2649,11 @@ class MainWindow(QMainWindow):
             self.st, input_width=self.dev.key in UFX_INPUT_DEVICES,
             playback_width=self.dev.key in UFX_INPUT_DEVICES),
                                               compute_out_gains(self.st), cue=self.cue)
-        self.engine.write_matrix(gains, out_gains)
+        self.dev.finish_gains(self.st, gains)
+        if panel is None:
+            self.engine.write_matrix(gains, out_gains)
+        else:
+            self.engine.write_matrix(gains, out_gains, panel=panel)
         self.engine.write_device(device_block(self.st, self.dev))
         if self.dev.family == "hdspe":
             self._limited = hdspe.limited(gains, out_gains, N_SRC)
@@ -3016,6 +3034,19 @@ class MainWindow(QMainWindow):
             self.settings.update_former_status((s["dev_status"], s["dev_status2"])
                                                if active else None)
 
+    def follow_panel(self):
+        pending = self.engine.panel_changes()
+        if not pending:
+            return
+        changes = [(*divmod(i, 6), word & 0xffff) for i, word in pending.items()]
+        if babyface_pro.follow_panel(self.st, changes, self.cue):
+            for strip in self.row_out.strips:
+                strip.set_fader(get_strip_db(self.st, strip.key))
+            self.refresh_sends("in")
+            self.push_matrix(panel=pending)
+        else:
+            self.engine.ack_panel(pending)
+
     def follow_unit(self, status):
         """A FireWire Fireface's configuration is write only and holds the clock source. Until
         the user changes a setting here, show what the unit reports and write nothing (the
@@ -3141,6 +3172,8 @@ class MainWindow(QMainWindow):
         self.mackie.stop()
         if self._scale_reopen:
             self._scale_prepared = True
+            if self.dev.key == "babyfacepro":
+                self._panel_timer.stop()
             for timer in (self._save_timer, self._start_timer, self._meter_timer,
                           self._engine_timer, self._hw_timer, self._profile_timer):
                 timer.stop()

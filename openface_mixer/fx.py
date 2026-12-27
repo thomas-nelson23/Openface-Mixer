@@ -93,7 +93,7 @@ ECHO = ("echo", (
 ROOM_BANDS = 9
 ROOM_TYPE_BANDS = (1, 8, 9)           # bands with a filter type; the others are peak filters
 ROOM_EQ_DEFAULT_FREQS = (60, 120, 250, 500, 1000, 2000, 4000, 8000, 16000)
-ROOM_DELAY = ("delay", 10, 0.0, 42.5, 0.0)          # ms, 0.1 ms steps
+ROOM_DELAY = ("delay", 100, 0.0, 42.5, 0.0)         # ms, the register in 0.01 ms (issue #90)
 VOLUME_CAL = ("volcal", 100, -24.0, 3.0, 0.0)        # dB, per output (Room EQ panel)
 
 FX_MIN_DB = -65.0                     # FX send / return: -65.0 dB and below is off
@@ -205,6 +205,7 @@ class UCX2(Model):
         ("eq", "q1"): (10, 0.4, 9.9, 1.0),
         ("eq", "q2"): (10, 0.4, 9.9, 1.0),
         ("eq", "q3"): (10, 0.4, 9.9, 1.0),
+        ("dyn", "ethr"): (10, -99.0, -20.0, -60.0),   # it ignores anything lower
     }
     ROOM_BASE = 0x3400
     REG_VOLCAL = 0x0B
@@ -489,7 +490,7 @@ def mixer_gain(db, usb):
     if db is None or db <= FX_MIN_DB:
         return 0
     lin = 10 ** (min(6.0, db) / 20)
-    if usb and lin <= 0.5:
+    if usb and round(lin * 0x8000) < 0x4000:      # 0x4000 would be -0.5, see the engine
         return max(1, round(lin * 0x8000))
     return 0x8000 | min(0x2000, round(lin * 0x1000))
 

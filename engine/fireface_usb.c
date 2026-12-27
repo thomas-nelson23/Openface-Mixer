@@ -29,6 +29,11 @@
 #define LEVELS_TIMEOUT_MS 1000     /* meters count as live while level packets keep coming */
 #define CLOCK_READBACK_MS 1500   /* wait before asking for the clock source after setting it */
 #define WRITE_TIMEOUT_MS 200
+/* What the unit's DSP keeps up with, which is less than its MIDI port takes: a UCX II sent 330
+ * messages every 20 ms acted on the first 200 or so and dropped the rest without a word, and
+ * lost none at 160 (issue #90). */
+#define MSGS_PER_MS     8
+#define MSGS_PER_SYNC   160
 #define SEQ_EXT_MASK    0xc0000000u  /* flag bits the kernel keeps in ext.len */
 #ifndef SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT
 #define SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT (1 << 9)   /* kernel headers before 6.5 */
@@ -81,14 +86,22 @@ const struct ffusb_model ufxplususb_model = {
 uint16_t ff802usb_encode_gain(float lin)
 {
 	/* oscmix: L * 0x1000 | 0x8000 above -6 dB, L * 0x8000 below (finer steps) */
-	if (!(lin > 0.0f))
+	if (!(lin > 0.0f || lin < 0.0f))
 		return 0;
-	if (lin > 0.5f) {
-		long v = lround(lin * 4096.0);
-		return (uint16_t)(0x8000 | (v > 0x2000 ? 0x2000 : v));
+	/* both are signed 15 bit numbers: 0x4000 in the fine steps is -0.5, not 0.5, and a
+	 * negative gain inverts the phase */
+	double mag = fabs((double)lin);
+	long v = lround(mag * 32768.0);
+	uint16_t coarse = 0;
+	if (v >= 0x4000) {
+		coarse = 0x8000;
+		v = lround(mag * 4096.0);
+		if (v > 0x2000)
+			v = 0x2000;
+	} else if (v < 1) {
+		v = 1;
 	}
-	long v = lround(lin * 32768.0);
-	return (uint16_t)(v < 1 ? 1 : v);
+	return (uint16_t)(coarse | ((lin < 0.0f ? -v : v) & 0x7fff));
 }
 
 uint32_t ffusb_mix_cmd(const struct ffusb_model *m, int out, int source, float lin)
@@ -189,6 +202,10 @@ int ff802usb_handle_sysex(const uint8_t *msg, size_t len, struct ff802usb_info *
 		for (size_t i = 0; i < n_words; i++) {
 			uint32_t w = get_word(p + 5 * i);
 			unsigned int reg = (w >> 16) & 0x7fff, val = w & 0xffff;
+			if (info->reg_val) {
+				info->reg_val[reg] = (uint16_t)val;
+				info->reg_seen[reg / 8] |= (uint8_t)(1u << (reg % 8));
+			}
 			if (reg == info->m->clock_reg)
 				info->clock = (int)val;
 			else if (reg == info->m->rate_reg)
@@ -224,6 +241,14 @@ void ff802usb_rx_feed(struct ff802usb_rx *rx, const uint8_t *data, size_t len,
 			rx->in_sysex = 0;
 		}
 	}
+}
+
+long ffusb_paced_room(long avail, long elapsed_us)
+{
+	const long most = MSGS_PER_SYNC * FF802USB_MSG_LEN;
+	long paced = elapsed_us >= 1000L * MSGS_PER_SYNC / MSGS_PER_MS ? most :
+		     elapsed_us <= 0 ? 0 : elapsed_us * MSGS_PER_MS * FF802USB_MSG_LEN / 1000;
+	return avail < paced ? avail : paced;
 }
 
 long ff802usb_proc_avail(const char *text, int sub)
@@ -264,12 +289,27 @@ struct ff802usb {
 	bool clock_dump_due;
 	unsigned int serial;
 
+	struct timespec last_room;  /* when output_room() last gave out room */
 	long budget;                /* bytes this sync may still send */
 	uint32_t sent_gain[OFM_N_OUT][OFM_N_SRC];   /* encoded, or UNSENT */
 	uint32_t sent_vol[OFM_N_OUT];
 	uint32_t sent_cmd[OFM_N_DEV_CMD];
 	int routes;
+
+	/* compare and resend: what was sent since the last check, and the unit's registers */
+	bool touched_gain[OFM_N_OUT][OFM_N_SRC];
+	bool touched_vol[OFM_N_OUT];
+	bool touched_cmd[OFM_N_DEV_CMD];
+	bool touched;               /* any of them */
+	struct timespec last_sent;  /* the last setting sync_mix sent */
+	bool dump_asked;            /* a dump for the check is on its way */
+	struct timespec dump_time;
+	int verify_round;           /* checks since the last one that found nothing to resend */
+	uint16_t reg_val[FFUSB_N_REGS];
+	uint8_t reg_seen[FFUSB_N_REGS / 8];
 };
+
+bool ffusb_auto_verify = true;
 
 static int seq_write_sysex(struct ff802usb *f, const uint8_t *msg, size_t len)
 {
@@ -410,7 +450,7 @@ static int subscribe(struct ff802usb *f, struct snd_seq_addr from, struct snd_se
 }
 
 /* How many bytes the control port's MIDI output buffer can take now. */
-static long output_room(struct ff802usb *f)
+static long buffer_room(struct ff802usb *f)
 {
 	char path[64], text[4096];
 	if (f->card < 0)
@@ -428,6 +468,18 @@ static long output_room(struct ff802usb *f)
 	return avail < 0 ? DEFAULT_BUDGET : avail - BUDGET_MARGIN;
 }
 
+/* How many bytes to send now: what the buffer takes, and no faster than the unit works. A tick
+ * that comes late is followed by one that comes early, so this goes by the time between them. */
+static long output_room(struct ff802usb *f)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	long s = (long)(now.tv_sec - f->last_room.tv_sec);
+	long us = s > 1 ? 2000000 : s * 1000000 + (now.tv_nsec - f->last_room.tv_nsec) / 1000;
+	f->last_room = now;
+	return ffusb_paced_room(buffer_room(f), us);
+}
+
 struct ffusb_port ffusb_port = { seq_write_sysex, output_room };
 
 /* ---------- backend ---------- */
@@ -438,6 +490,12 @@ static void forget_sent(struct ff802usb *f)
 	memset(f->sent_vol, 0xff, sizeof(f->sent_vol));
 	memset(f->sent_cmd, 0, sizeof(f->sent_cmd));
 	f->routes = 0;
+	memset(f->touched_gain, 0, sizeof(f->touched_gain));
+	memset(f->touched_vol, 0, sizeof(f->touched_vol));
+	memset(f->touched_cmd, 0, sizeof(f->touched_cmd));
+	f->touched = false;
+	f->dump_asked = false;
+	f->verify_round = 0;
 }
 
 static void *create_model(const struct ffusb_model *m)
@@ -447,6 +505,8 @@ static void *create_model(const struct ffusb_model *m)
 		return NULL;
 	f->m = m;
 	f->fd = -1;
+	f->info = (struct ff802usb_info){ .m = m, .clock = -1, .rate = -1,
+					  .reg_val = f->reg_val, .reg_seen = f->reg_seen };
 	forget_sent(f);
 	return f;
 }
@@ -556,7 +616,8 @@ static int open_dev(void *h)
 	}
 
 	memset(&f->rx, 0, sizeof(f->rx));
-	f->info = (struct ff802usb_info){ .m = f->m, .clock = -1, .rate = -1 };
+	f->info = (struct ff802usb_info){ .m = f->m, .clock = -1, .rate = -1,
+					  .reg_val = f->reg_val, .reg_seen = f->reg_seen };
 	f->seen_levels = 0;
 	clock_gettime(CLOCK_MONOTONIC, &f->last_levels);
 	f->last_reply = f->last_levels;
@@ -622,6 +683,27 @@ static int status(void *h, struct ofm_shm *s, bool *reset)
 	return 0;
 }
 
+/* A setting sent with others right behind it. The unit now and then drops the first message of
+ * such a group (about 1 in 5000, issue #90, measured on a UCX II), so a group starts with the
+ * last keep-alive once more, which costs nothing if it is the one lost. With room for only one
+ * message, that one goes alone. */
+static int send_setting(struct ff802usb *f, uint32_t word, bool *primed)
+{
+	if (!*primed && f->budget >= 2 * FF802USB_MSG_LEN) {
+		int r = write_reg(f, (uint32_t)FF802USB_REG_SERIAL << 16 | ((f->serial - 1) & 0xf));
+		if (r < 0)
+			return r;
+	}
+	*primed = true;
+	int r = write_reg(f, word);
+	if (r == 0) {
+		clock_gettime(CLOCK_MONOTONIC, &f->last_sent);
+		f->touched = true;
+		f->dump_asked = false;   /* a dump asked for before this would compare old values */
+	}
+	return r;
+}
+
 static int sync_mix(void *h, struct ofm_shm *s, bool full)
 {
 	struct ff802usb *f = h;
@@ -631,7 +713,7 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 	if (full)
 		forget_sent(f);
 	long budget = f->budget = ffusb_port.room(f);
-	bool room = true;
+	bool room = true, primed = false;
 
 	/* the mix first, it's what is heard; then the channel settings */
 	int n_src = m->n_src_in + m->n_out;
@@ -641,28 +723,31 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 			int shm_source = k < m->n_src_in ? k : OFM_N_IN + k - m->n_src_in;
 			float lin = muted ? 0.0f : s->gain[o][shm_source];
 			uint32_t g = ffusb_mix_cmd(m, o, k, lin);
-			if (lin > 0.0f)
+			if (lin != 0.0f)
 				routes++;
 			if (g == f->sent_gain[o][k] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 				continue;
-			if ((r = write_reg(f, g)) < 0)
+			if ((r = send_setting(f, g, &primed)) < 0)
 				return r;
 			f->sent_gain[o][k] = g;
+			f->touched_gain[o][k] = true;
 		}
 		uint32_t v = (uint16_t)ff802_out_vol(s->out_gain[o]);
 		if (v != f->sent_vol[o] && (room = room && f->budget >= FF802USB_MSG_LEN)) {
-			if ((r = write_reg(f, ffusb_vol_cmd(m, o, (int16_t)v))) < 0)
+			if ((r = send_setting(f, ffusb_vol_cmd(m, o, (int16_t)v), &primed)) < 0)
 				return r;
 			f->sent_vol[o] = v;
+			f->touched_vol[o] = true;
 		}
 	}
 	for (int i = 0; i < OFM_N_DEV_CMD; i++) {
 		uint32_t c = s->dev_cmd[i];
 		if (c == 0 || c == f->sent_cmd[i] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 			continue;
-		if ((r = write_reg(f, c)) < 0)
+		if ((r = send_setting(f, c, &primed)) < 0)
 			return r;
 		f->sent_cmd[i] = c;
+		f->touched_cmd[i] = true;
 		if (((c >> 16) & 0x7fff) == m->clock_reg) {
 			clock_gettime(CLOCK_MONOTONIC, &f->clock_written);
 			f->clock_dump_due = true;
@@ -674,6 +759,88 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 	if (!room && f->budget < budget)
 		clock_gettime(CLOCK_MONOTONIC, &f->last_reply);
 	return 0;   /* what didn't fit goes out on the next ticks */
+}
+
+/* ---------- compare and resend (see fireface_usb.h) ---------- */
+
+int ffusb_verify_start(void *h)
+{
+	struct ff802usb *f = h;
+	memset(f->reg_seen, 0, sizeof(f->reg_seen));
+	f->budget = FF802USB_MSG_LEN;
+	int r = write_reg(f, f->m->dump);
+	if (r < 0)
+		return r;
+	f->dump_asked = true;
+	clock_gettime(CLOCK_MONOTONIC, &f->dump_time);
+	return 0;
+}
+
+/* What the unit reported for a register word, against the word that was sent: 1 the same, 0
+ * other, -1 not reported. */
+static int reported_as(const struct ff802usb *f, uint32_t word)
+{
+	unsigned int reg = (word >> 16) & 0x7fff;
+	if (!(f->reg_seen[reg / 8] & (1u << (reg % 8))))
+		return -1;
+	return f->reg_val[reg] == (word & 0xffff);
+}
+
+int ffusb_verify_finish(void *h)
+{
+	struct ff802usb *f = h;
+	const struct ffusb_model *m = f->m;
+	int round = ++f->verify_round, again = 0, differ = 0;
+	bool resend = round < FFUSB_VERIFY_ROUNDS;
+	int n_src = m->n_src_in + m->n_out;
+
+	f->dump_asked = false;
+	f->touched = false;
+	for (int i = 0; i < OFM_N_DEV_CMD; i++) {
+		if (!f->touched_cmd[i])
+			continue;
+		f->touched_cmd[i] = false;
+		int same = reported_as(f, f->sent_cmd[i]);
+		differ += same == 0;
+		if (resend && (same == 0 || (same < 0 && round == 1))) {
+			f->sent_cmd[i] = 0;       /* sync_mix sends it again */
+			again++;
+		}
+	}
+	for (int o = 0; o < m->n_out; o++) {
+		if (f->touched_vol[o]) {
+			f->touched_vol[o] = false;
+			int same = reported_as(f, ffusb_vol_cmd(m, o, (int16_t)f->sent_vol[o]));
+			differ += same == 0;
+			if (resend && (same == 0 || (same < 0 && round == 1))) {
+				f->sent_vol[o] = UNSENT;
+				again++;
+			}
+		}
+		/* the mixer gains are not in the dump (and two outputs share a register on the UFX
+		 * II, III and +): they go once more, unchecked */
+		for (int k = 0; k < n_src; k++) {
+			if (!f->touched_gain[o][k])
+				continue;
+			f->touched_gain[o][k] = false;
+			if (resend && round == 1) {
+				f->sent_gain[o][k] = UNSENT;
+				again++;
+			}
+		}
+	}
+	if (!resend && differ)
+		fprintf(stderr, "openface-mixer: %d settings still differ from what the interface "
+			"reports after sending them again\n", differ);
+	if (!again)
+		f->verify_round = 0;
+	return again;
+}
+
+void ffusb_take_sysex(void *h, const uint8_t *msg, size_t len)
+{
+	static struct ofm_shm scratch;   /* level packets aren't the point here */
+	ff802usb_handle_sysex(msg, len, &((struct ff802usb *)h)->info, &scratch);
 }
 
 static int routes(void *h)
@@ -699,6 +866,18 @@ static int meters(void *h, struct ofm_shm *s)
 		f->clock_dump_due = false;
 		f->budget = FF802USB_MSG_LEN;
 		write_reg(f, f->m->dump);
+	}
+
+	/* compare and resend, once the settings have stopped changing */
+	if (ffusb_auto_verify) {
+		if (f->dump_asked && ms_since(&f->dump_time) >= FFUSB_DUMP_WAIT_MS)
+			ffusb_verify_finish(f);
+		else if (f->touched && !f->dump_asked &&
+			 ms_since(&f->last_sent) >= FFUSB_SETTLE_MS) {
+			int r = ffusb_verify_start(f);
+			if (r < 0)
+				return r;
+		}
 	}
 
 	/* keep-alive and the next level request, as TotalMix for iPad and oscmix send them */

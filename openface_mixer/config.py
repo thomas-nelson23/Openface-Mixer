@@ -99,7 +99,8 @@ def load_state(dev=DEFAULT):
     """(state, problem). The state comes from state.json or, if that can't be read or its mix
     is damaged, from state.json.bak, the save before it. With no usable backup, what can be
     kept of state.json is repaired and the rest is the default mix. problem is None, or
-    "backup" or "reset" for those two cases, so the window can say what happened."""
+    "backup" or "reset" for those two cases, or "new" for a new mix that starts with the outputs
+    off (fresh_state), so the window can say what happened."""
     phones = dev.phones_pair(1)
     path = state_file(dev)
     bak = backup_file(path)
@@ -114,9 +115,22 @@ def load_state(dev=DEFAULT):
             except OSError:
                 pass
         else:
-            problem = "reset" if path.exists() else None
-            st = _read_state(path, phones, False) or upgrade_state(None, phones)
+            problem = "reset" if path.exists() else "new" if dev.fresh_outputs_off else None
+            st = fresh_state(_read_state(path, phones, False) or upgrade_state(None, phones), dev)
     return ready_state(st, dev), problem
+
+
+def fresh_state(st, dev=DEFAULT):
+    """st, a new mix or one with its damaged parts replaced, with every output off. The default
+    has them at 0 dB, and what the interface was set to before is not known: the phones could
+    become much louder than they were (issue #90). The Digiface keeps the default, because its
+    kernel driver has already set it that way. ofm_matrix_default() does the same."""
+    if dev.key == "babyfacepro":
+        st["stereo"]["in"][2:6] = [True] * 4
+    if dev.fresh_outputs_off:
+        for out in st["out"]:
+            out["gain"] = None
+    return st
 
 
 def ready_state(st, dev=DEFAULT):
@@ -173,6 +187,7 @@ def matrix_file_bytes(st, dev=DEFAULT):
         st, solo=False, input_width=dev.key in UFX_INPUT_DEVICES,
         playback_width=dev.key in UFX_INPUT_DEVICES),
                                           compute_out_gains(st), talkback=False)
+    dev.finish_gains(st, gains)
     data = struct.pack("<I", MATRIX_MAGIC) + gains.tobytes() + out_gains.tobytes()
     no_solo = {k: [False] * len(v) for k, v in st["solo"].items()}   # FX sends follow solo too
     block = device_block({**st, "solo": no_solo}, dev)
@@ -186,6 +201,29 @@ def save_state(st, dev=DEFAULT):
     atomic_write(state_file(dev), json.dumps({k: v for k, v in st.items() if k != "solo"}),
                  keep_backup=True)
     atomic_write(matrix_file(dev), matrix_file_bytes(st, dev))
+
+
+def refresh_engine_files(devices=None):
+    """Rewrite matrix.bin and sinks.conf from each saved mix (install.sh, before it restarts the
+    engines), so an engine that starts before the window after an update already uses what this
+    version makes of the mix: device settings and sinks are worked out here, not in the engine
+    (issue #90). A mix that can't be read as it is, is left for the window to deal with. Returns
+    the devices whose files were written."""
+    done = []
+    for dev in devices or DEVICES.values():
+        if not state_file(dev).exists():
+            continue
+        try:
+            st, problem = load_state(dev)
+            if problem is not None:
+                continue
+            atomic_write(matrix_file(dev), matrix_file_bytes(st, dev))
+            save_sinks(st, dev)
+        except (OSError, ValueError) as e:
+            print(f"openface-mixer: {dev.key}: engine files not refreshed: {e}")
+            continue
+        done.append(dev)
+    return done
 
 
 def save_sinks(st, dev=DEFAULT):

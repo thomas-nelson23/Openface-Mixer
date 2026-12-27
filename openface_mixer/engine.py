@@ -16,7 +16,7 @@ ENGINE_BINARY = "openface-mixer-engine"
 
 # Must match struct ofm_shm in engine/shm_layout.h
 SHM_MAGIC = 0x584D464F
-SHM_VERSION = 17
+SHM_VERSION = 18
 HDR_SIZE = 64
 HDR_MAGIC, HDR_VERSION, HDR_N_SRC, HDR_N_OUT, HDR_HEARTBEAT, HDR_RATE, HDR_PID = 0, 1, 2, 3, 4, 5, 6
 HDR_HW_STATE, HDR_HW_NODES, HDR_HW_LEVELS, HDR_SINK_LINKED, HDR_DEV_STATUS = 7, 8, 9, 10, 11
@@ -38,7 +38,10 @@ OFF_CAPTURE_GAIN = OFF_PW + 4 * 4
 DESKTOP_PLAY_WORDS = (N_PLAY + 63) // 64
 DESKTOP_CAPTURE_WORDS = (N_IN * 2 + 31) // 32
 OFF_DESKTOP_LINKS = OFF_CAPTURE_GAIN + N_IN * 2 * 4
-SHM_SIZE = OFF_DESKTOP_LINKS + (DESKTOP_PLAY_WORDS + DESKTOP_CAPTURE_WORDS) * 4
+OFF_PANEL = OFF_DESKTOP_LINKS + (DESKTOP_PLAY_WORDS + DESKTOP_CAPTURE_WORDS) * 4
+PANEL = struct.Struct("<18I")       # three outputs, each master and five sends
+OFF_PANEL_ACK = OFF_PANEL + PANEL.size
+SHM_SIZE = OFF_PANEL_ACK + PANEL.size
 
 # hw_state values (DFU_STATE_* in engine/digiface_usb.h)
 HW_STATES = ("starting", "no-device", "no-access", "busy", "active", "no-nodes", "error",
@@ -129,12 +132,42 @@ class Engine:
             "dev_status": h[HDR_DEV_STATUS], "dev_status2": h[HDR_DEV_STATUS2],
         }
 
-    def write_matrix(self, gains, out_gains):
+    def panel_changes(self):
+        """Unacknowledged native Babyface controls, keyed by their slot."""
+        if self.m is None or self.header()[HDR_HW_STATE] != HW_STATES.index("active"):
+            return {}
+        words = PANEL.unpack_from(self.m, OFF_PANEL)
+        ack = PANEL.unpack_from(self.m, OFF_PANEL_ACK)
+        return {i: word for i, word in enumerate(words) if word and word != ack[i]}
+
+    def ack_panel(self, changes):
+        for i, word in changes.items():
+            struct.pack_into("<I", self.m, OFF_PANEL_ACK + i * 4, word)
+
+    def _overridden(self, i, gains, out_gains):
+        """A newer software edit to this control supersedes a queued turn."""
+        pair, control = divmod(i, 6)
+        o = 2 * pair
+        if not control:
+            return out_gains[o] != struct.unpack_from("<f", self.m, OFF_OUT_GAIN + 4 * o)[0]
+        left = o * N_SRC + control - 1
+        right = left + N_SRC + (control == 5)
+        return any(gains[j] != struct.unpack_from("<f", self.m, OFF_GAIN + 4 * j)[0]
+                   for j in (left, right))
+
+    def write_matrix(self, gains, out_gains, *, panel=None):
         """gains: array('f') of N_OUT * N_SRC, out-major (model.compute_matrix);
         out_gains: array('f') of N_OUT (model.compute_out_gains)."""
         if self.attach():
+            # For a wheel update acknowledge only the events we actually saw.
+            # A second turn may already be waiting in the same slot.
+            edits = panel or {}
+            if panel is None and self.dev.key == "babyfacepro":
+                edits = {i: word for i, word in self.panel_changes().items()
+                         if self._overridden(i, gains, out_gains)}
             self.m[OFF_GAIN:OFF_GAIN + len(gains) * 4] = gains.tobytes()
             self.m[OFF_OUT_GAIN:OFF_OUT_GAIN + len(out_gains) * 4] = out_gains.tobytes()
+            self.ack_panel(edits)
 
     def write_device(self, block):
         """block: (configuration word, command slots) from config.device_block(), or None."""

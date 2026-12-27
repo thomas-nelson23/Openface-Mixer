@@ -209,7 +209,9 @@ static struct ofm_shm *check_shm(void)
 	check("capture_gain", offsetof(struct ofm_shm, capture_gain), 90916);
 	check("desktop_play_link", offsetof(struct ofm_shm, desktop_play_link), 91668);
 	check("desktop_capture_link", offsetof(struct ofm_shm, desktop_capture_link), 91676);
-	check("segment size", sizeof(struct ofm_shm), 91700);
+	check("panel", offsetof(struct ofm_shm, panel), 91700);
+	check("panel_ack", offsetof(struct ofm_shm, panel_ack), 91772);
+	check("segment size", sizeof(struct ofm_shm), 91844);
 
 	first.be = second.be = &fake_backend;
 	check("first engine", shm_setup(&first), 0);

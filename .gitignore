@@ -1,6 +1,7 @@
 # build output
 engine/openface-mixer-engine
 engine/openface-mixer-recorder
+engine/.recorder-flac
 *.o
 
 # python
@@ -21,3 +22,4 @@ tests/test_matrix_file
 tests/test_true_peak
 tests/test_engine_loop
 tests/fake_interface
+tests/test_babyface_pro

@@ -1,6 +1,6 @@
 # Hardware notes
 
-Openface Mixer supports the RME Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
+Openface Mixer supports the RME Babyface Pro and Pro FS, Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
 (FireWire and USB), UCX II, UFX II, UFX III and UFX+ (USB), Fireface 800 and 400 (FireWire), and HDSPe
 RayDAT (PCIe), and reads
 the RME ARC USB remote.
@@ -8,6 +8,66 @@ the RME ARC USB remote.
 Openface Mixer controls the interface's hardware mixer. Desktop Audio can optionally expose
 multiple separately named playback endpoints in PipeWire. Each endpoint can use Stereo, Quad,
 5.1, 6.0 Front, 7.1 or Cube and maps its speaker pairs to hardware playback pairs.
+
+# RME Babyface Pro and Pro FS
+
+Choose the **Pro Audio** profile in PipeWire to expose all PCM channels. Outputs 1/2
+are the main analog pair, 3/4 are phones and the remaining pairs are optical. The mixer
+shows eight ADAT channels at single speed, four at double speed and two at quad speed.
+The engine reads the active PCM rate from ALSA and retains the last rate while idle.
+
+## Mixer controls (`babyfacepro`)
+
+Both Pro models share a profile and have four analog inputs before ADAT. The engine
+validates ALSA control names, indices and ranges before applying the mix. A fresh mix
+starts with all outputs off and routes playback to matching outputs. Resetting the mix
+preserves the output levels. Check monitoring levels before starting the engine, which replaces existing
+routes and master levels.
+
+- In Class Compliant mode (`2a39:3fb0`), the [Linux USB audio mixer driver](https://github.com/torvalds/linux/blob/master/sound/usb/mixer_quirks.c)
+  exposes 288 individual sends and 12 output masters. Linear unity is 32768.
+- In proprietary mode (`2a39:3fc0`), the [TuxMix driver](https://github.com/ismail-bahloul/TuxMix)
+  `snd-usb-babyface-pro` (layout checked with 0.2.16) exposes 14 sources per output
+  pair and six paired masters. Analog inputs pan independently. Keep playback and
+  optical sources stereo because the driver only accepts left-to-left and right-to-right
+  sends for those pairs. Use Class Compliant mode for arbitrary mono cross-routing.
+
+### Front panel wheel
+
+In proprietary mode, the Linux driver reports wheel changes through ALSA. With
+Openface running, including in the system tray, **OUT** moves the selected main,
+phones or optical output fader. **MIX** changes the selected mono analog input
+or stereo optical send into that output. Select the corresponding output submix
+in Openface to see its input faders. The wheel centres the send. Linked analog
+inputs and split optical inputs cannot represent those MIX controls directly.
+**IN** changes preamp gain, which is independent of the submix faders.
+
+### Hardware meters
+
+In proprietary mode the engine reads peak and RMS levels for inputs, playback and
+outputs every 10 ms while the GUI is watching. The driver keeps control of the audio
+stream. Class Compliant mode does not provide this meter endpoint.
+
+The [TuxMix meter protocol notes](https://github.com/ismail-bahloul/TuxMix/blob/main/tuxmix-core/src/babyface_meters.rs)
+describe USB interface 1, bulk IN endpoint `0x85`. Each 480-byte packet has 40 little-endian
+64-bit powers followed by 40 little-endian 32-bit peaks. Slots 0–11, 12–23 and 26–37
+map to the three mixer rows. RMS amplitude is `sqrt(power / 2^55)`. Peak amplitude is the peak word with its four low flag bits cleared,
+divided by 2^27.
+
+The installer includes `70-rme-babyface-pro.rules`. To enable meters directly from a checkout, run the following commands.
+
+```sh
+sudo install -Dm644 packaging/70-rme-babyface-pro.rules /etc/udev/rules.d/70-rme-babyface-pro.rules
+sudo udevadm control --reload
+sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 --attr-match=idProduct=3fc0
+```
+
+Only one program can claim the meter interface at a time. The engine retries automatically
+if USB access becomes available and keeps the ALSA mixer running in the meantime.
+
+Preamp settings, EQ and
+front-panel changes are outside the mixer sync. Changes made with other controllers
+are not reflected in Openface and may be replaced when a fader changes or the engine reconnects.
 
 # RME Digiface USB
 
@@ -317,15 +377,42 @@ client name starts with `Fireface UCX II`, there are 20 inputs and outputs, mixe
 are the inputs and `0x20`–`0x33` playback, output volumes are register `0x0500 + 0x40 × output`
 (0.1 dB, `-650` = off), the clock is reported in `0x3064` (source) and `0x3065` (rate), and
 `0x3e04 = 0x67cd` asks for every register. The GUI's settings (`openface_mixer/ucx2.py`) are
-register writes `(channel << 6) | setting`, channels 0–19 inputs and 20–39 outputs: phase `0x07`
-(inputs) / `0x08` (outputs), gain `0x08` (0.1 dB; 0–75 dB on AN 1/2, 0–24 dB on AN 3–8), 48V or
+register writes `(channel << 6) | setting`, channels 0–19 inputs and 20–39 outputs: stereo
+pair `0x02` (inputs), phase `0x07` (inputs) / `0x08` (outputs), gain `0x08` (0.1 dB; 0–75 dB on AN 1/2, 0–24 dB on AN 3–8), 48V or
 level `0x09`, Autoset `0x0a` (AN 1–4), Hi-Z `0x0b`, output level `0x09`; the effects are below
 ([TotalMix FX effects](#totalmix-fx-effects)). Input and output mute (`0x00`, `0x02`) cleared (input 1's is register 0 = 0, an all-zero word,
 which marks an unused command slot; the GUI passes it as `0x80000000`, with the parity bit the
 engine adds in any case), and *CC mix* (`0x307b`) set to 0 =
-TotalMix so the DSP mixer is used rather than one of the fixed Class Compliant routings. Options:
+TotalMix. On a real unit the register keeps what is written, but the routing did not change with
+any value; only the front panel changed it. Options:
 word clock single speed `0x3067`, optical out S/PDIF `0x3078`, S/PDIF professional `0x3079`.
-Not checked on a unit with Openface Mixer yet.
+
+Checked on a unit (firmware 36, issue #90), which showed that:
+
+- The DSP takes about 200 register writes every 20 ms and drops the rest without a word, far
+  fewer than its MIDI port accepts. The engine sends at most 160 every 20 ms, on every interface
+  that uses this backend.
+- Even sent slowly, about 1 message in 5000 is lost, always the first of a group sent together
+  (measured by cupakm with his own mixer). Each group the engine sends starts with the last
+  keep-alive (register `0x3f00`) once more, which cut the loss there to 1 group in 133,000.
+- What is still lost is caught afterwards: 1 s after the last setting the engine asks for a
+  register dump, compares every setting it sent since the last check with what the unit reports,
+  and sends again what differs. The mixer gains are not in the dump, so they are sent once more
+  unchecked, and so is a setting the dump doesn't contain. After a resend it checks once more,
+  and on a third check it only logs what still differs (all USB models; measured only on the
+  UCX II).
+- Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
+  each a 15-bit two's complement number. `0x4000` is therefore −0.5, and `0xf000` is unity with
+  the phase inverted.
+- The phase registers are stored but have no effect while a program controls the unit, in the mix
+  or in a recording. Phase invert is done with negative mixer gains instead, so it applies to the
+  mixes and not to what a program records or to the FX sends and returns.
+- With an input pair's stereo flag on, a write to one channel changes the other as well (effects,
+  FX send, gain, level, Hi-Z, 48V), and the pair's dynamics and Auto Level are linked: both
+  channels follow the louder one (measured by cupakm, #90; the outputs have their own flag,
+  `+0x04`, not written). Openface Mixer sets the flag to match the pair's link in the mixer, as
+  TotalMix does, before the other settings, and sends a linked pair's left-channel settings to
+  both channels.
 
 ## Fireface UFX and UFX II over USB
 
@@ -437,7 +524,7 @@ is unlinked.
 | --- | --- | --- | --- |
 | Low Cut | `0x20`–`0x22` | `0x0c`–`0x0e` | on, frequency 20–500 Hz, slope 0–3 (6/12/18/24 dB/oct) |
 | EQ | `0x40`–`0x4b` | `0x0f`–`0x1a` | on, band 1 type, gain (0.1 dB, ±20 dB), frequency (Hz), Q (×10); band 2 gain, frequency, Q; band 3 type, gain, frequency, Q |
-| Dynamics | `0x60`–`0x67` | `0x1b`–`0x22` | on, gain (0.1 dB, ±30), attack 0–200 ms, release 100–999 ms, compressor threshold (0.1 dB, −60–0) and ratio (×10, 1–10), expander threshold (0.1 dB, −99.9–−20) and ratio |
+| Dynamics | `0x60`–`0x67` | `0x1b`–`0x22` | on, gain (0.1 dB, ±30), attack 0–200 ms, release 100–999 ms, compressor threshold (0.1 dB, −60–0) and ratio (×10, 1–10), expander threshold (0.1 dB, −99.9–−20; the UCX II ignores anything below −99.0) and ratio |
 | Auto Level | `0x80`–`0x83` | `0x23`–`0x26` | on, max gain (0.1 dB, 0–18), headroom (0.1 dB, 3–12), rise time (0.1 s, 0.1–9.9) |
 | FX send (inputs) | `0x01` | `0x01` | 0.1 dB, −650 = off |
 | FX return (outputs) | `0x03` | `0x03` | 0.1 dB, −650 = off |
@@ -456,7 +543,7 @@ all three devices: register `0x4000 + 0x40 × mixer + 0x20 + playback` (the UCX 
 left channel to the left FX input and its right channel to the right one, both at the left
 channel's send level; a mono channel feeds both.
 
-UCX II only: Room EQ per output at `0x3400 + 0x20 × output`: delay (0.1 ms, 0–42.5 ms), on, then
+UCX II only: Room EQ per output at `0x3400 + 0x20 × output`: delay (0.01 ms, 0–42.5 ms), on, then
 the 9 bands (gain, frequency, Q; bands 1, 8 and 9 first have a type, as the EQ's bands 1 and 3),
 and volume calibration in the output's register `0x0b` (0.01 dB, −24–+3 dB). The device reports
 Room EQ at `0x35d0 + 0x20 × output`, which is read-only: earlier versions of Openface Mixer wrote
@@ -786,7 +873,8 @@ The UCX II works over USB in **Class Compliant mode** (see its manual). Choose *
 UCX II** or run `openface-mixer --device ucx2`; its engine is
 `openface-mixer-engine@ucx2`. All 20 inputs, playback channels and outputs are in the mix.
 Openface Mixer sets the UCX II's *CC Mix* option to TotalMix, and sends effects settings as
-configured in the app. The 802 MIDI-port rule applies; do not run oscmix alongside it.
+configured in the app. Phase invert works in the mixes, not in what programs record.
+The 802 MIDI-port rule applies; do not run oscmix alongside it.
 
 ## Fireface UFX family
 
@@ -978,7 +1066,6 @@ effects* / *Paste effects* to reuse settings.
 | HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Not implemented yet; the MADI FX also has no Linux mixer driver |
 | Fireface 802 FS | Its Class Compliant mixer protocol is only partially documented |
 | Fireface UCX (original) | Its FireWire mic channel DSP protocol isn't documented for Linux |
-| Babyface Pro FS | The kernel exposes its mixer but no meters; a candidate for later |
-| Babyface, Babyface Pro, Fireface UC | No Linux access to their mixers |
+| Babyface, Fireface UC | No Linux access to their mixers |
 | HDSP 9632/9652, Multiface, Digiface (PCI), RPM | The older `snd-hdsp` driver: firmware loading and a different mixer; the RPM has no mixer |
 | Digiface Dante, AVB and Ravenna interfaces | Network audio with no Linux control path |

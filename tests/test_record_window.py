@@ -19,6 +19,9 @@ echo status 96000 576044 0
 read line
 echo stopped user 144000 0
 """
+FLAC_TAKE = """#!/bin/sh
+if [ "$1" = --formats ]; then echo wav flac; exit 0; fi
+""" + TAKE.split("\n", 1)[1]
 MISSING = """#!/bin/sh
 echo missing in:0
 echo stopped device-gone 0 0
@@ -47,6 +50,8 @@ class RecordWindowTest(WindowCase):
         path = self.tmp / "recorder"
         path.write_text(text)
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        recorder._formats.clear()
+        self.addCleanup(recorder._formats.clear)
         for patch in (mock.patch.object(recorder, "binary", lambda: str(path)),
                       mock.patch.object(recorder, "node_names", lambda dev: dict(NODES))):
             patch.start()
@@ -163,6 +168,49 @@ class RecordWindowTest(WindowCase):
         self.assertEqual(self.record.last_folder, folder)
         self.assertEqual(self.record.readout.text(), "2 armed")
         self.assertNotIn("Recording", self.w.tray_view()[2])
+
+    def format_actions(self):
+        self.record._fill_folder_menu()
+        return {a.text().split(":")[0]: a for a in self.record.folder_menu.actions()
+                if a.isCheckable()}
+
+    def test_flac_is_chosen_in_the_folder_menu_and_names_the_files(self):
+        self.program(FLAC_TAKE)
+        self.addCleanup(config.save_ui, record_format=None)
+        actions = self.format_actions()
+        self.assertEqual(list(actions), ["WAV", "FLAC"])
+        self.assertTrue(actions["WAV"].isChecked())
+        self.assertTrue(actions["FLAC"].isEnabled())
+        actions["FLAC"].trigger()
+        self.assertEqual(config.load_ui()["record_format"], "flac")
+        self.assertIn("FLAC", self.w.toast.text())
+        self.assertTrue(self.record.folder_btn.text().endswith(" · FLAC"))
+        self.assertIn("FLAC", self.record.button.toolTip())
+        self.assertTrue(self.format_actions()["FLAC"].isChecked())
+        self.w.st["names"]["in:0"] = "Kick"
+        self.w.rebuild_all()
+        self.w.strips["in:0"].rec.click()
+        self.record.button.click()
+        self.wait(lambda: self.record.frames == 96000, "no status from the recorder")
+        self.assertFalse(self.format_actions()["WAV"].isEnabled())    # not during a take
+        self.assertIn("in:0:Kick.flac", (self.tmp / "args").read_text())
+        self.record.button.click()
+        self.wait(lambda: not self.record.recording, "the take did not end")
+        self.format_actions()["WAV"].trigger()
+        self.assertEqual(self.record.plan(self.record.format())[0][0].file, "Kick.wav")
+
+    def test_a_recorder_built_without_flac_records_wav(self):
+        self.program(TAKE)                                  # knows nothing of --formats
+        config.save_ui(record_format="flac")
+        self.addCleanup(config.save_ui, record_format=None)
+        actions = self.format_actions()
+        self.assertFalse(actions["FLAC"].isEnabled())
+        self.assertIn("needs the FLAC library", actions["FLAC"].text())
+        self.assertTrue(actions["WAV"].isChecked())
+        self.record.refresh()
+        self.assertTrue(self.record.folder_btn.text().endswith(" · WAV"))
+        self.w.strips["in:0"].rec.click()
+        self.assertTrue(self.record.plan(self.record.format())[0][0].file.endswith(".wav"))
 
     def test_a_missing_channel_is_explained_and_leaves_no_folder(self):
         self.program(MISSING)

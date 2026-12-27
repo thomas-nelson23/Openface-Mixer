@@ -15,6 +15,7 @@ from tests.test_controls import WindowCase
 NODES = {"capture": "alsa_input.test", "playback": "alsa_output.test"}
 # levels for the channels it is asked for: input 1 at 0.8, everything else silent
 METER = """#!/bin/sh
+[ "$1" = --formats ] && echo wav && exit      # the recorder's controls ask this
 echo "$@" >> "$(dirname "$0")/args"
 echo started 48000
 levels=" 0.8"

@@ -37,13 +37,14 @@ OUT_LEVELS = ("+4 dBu", "+13 dBu", "+19 dBu")     # AN 1-6
 PHONES_LEVELS = ("Low", "High")                   # PH 7/8
 
 # channel settings (register = channel << 6 | setting)
-IN_MUTE, IN_PHASE, IN_GAIN, IN_48V_LEVEL, IN_AUTOSET, IN_HIZ = 0x00, 0x07, 0x08, 0x09, 0x0A, 0x0B
+IN_MUTE, IN_STEREO, IN_PHASE, IN_GAIN = 0x00, 0x02, 0x07, 0x08
+IN_48V_LEVEL, IN_AUTOSET, IN_HIZ = 0x09, 0x0A, 0x0B
 OUT_BALANCE, OUT_MUTE, OUT_PHASE, OUT_LEVEL = 0x01, 0x02, 0x08, 0x09
 # effects (low cut, EQ, dynamics, auto level, FX send/return, reverb, echo, room EQ): fx.py
 FX = fxmod.MODELS["ucx2"]
 REG_CLOCK, REG_WORD_SINGLE = 0x3064, 0x3067
 REG_OPT_OUT_SPDIF, REG_SPDIF_PRO = 0x3078, 0x3079
-REG_CC_MIX = 0x307B             # 0 = TotalMix (the DSP mixer), else fixed routings
+REG_CC_MIX = 0x307B             # 0 = TotalMix (the DSP mixer); see docs/HARDWARE.md
 VOL_MIN = -650
 
 CLOCK_SOURCES = (               # (key, label, register value)
@@ -125,23 +126,42 @@ def gain_max(c):
 def usb_commands(s, st=None):
     """All register writes for settings s: the channel settings, the effects (fx.commands), and
     TotalMix's own mute and balance cleared and CC mix set to TotalMix so the DSP mixer is what
-    is heard."""
+    is heard.
+
+    The unit's own stereo flag of each input pair follows the pair's link in the mix, as in
+    TotalMix, and is written before anything else. With it on, the unit links the pair's
+    dynamics and Auto Level (both channels follow the louder one), and a write to either channel
+    sets both: so a linked pair sends its left channel's gain, 48V, level, Hi-Z and Autoset to
+    both channels, and the right one can't undo the left one's. The phase registers have no
+    effect while a program controls the unit, so they stay off and apply_phase() inverts in the
+    mixer (issue #90)."""
     i, o = s["in"], s["out"]
-    cmds = []
+
+    def linked(c):
+        return bool(st) and bool(st["stereo"]["in"][c // 2])
+
+    def own(c):
+        return c - 1 if c % 2 and linked(c) else c
+
+    def value(values, inputs, c):
+        return values[inputs.index(own(c))] if own(c) in inputs else values[inputs.index(c)]
+
+    cmds = [reg(c, IN_STEREO, int(linked(c))) for c in range(N_IN)]
     for c in range(N_IN):
-        cmds.append(reg(c, IN_PHASE, i["phase"][c]))
+        cmds.append(reg(c, IN_PHASE, 0))
     for c in range(N_ANALOG_IN):
-        cmds.append(reg(c, IN_GAIN, round(max(0.0, min(gain_max(c), i["gain"][c])) * 10)))
-    for n, c in enumerate(MIC_INPUTS):
-        cmds.append(reg(c, IN_48V_LEVEL, i["p48"][n]))
-    for n, c in enumerate(LEVEL_INPUTS):
-        cmds.append(reg(c, IN_48V_LEVEL, i["level"][n]))
-    for n, c in enumerate(HIZ_INPUTS):
-        cmds.append(reg(c, IN_HIZ, i["hiz"][n]))
-    for n, c in enumerate(AUTOSET_INPUTS):
-        cmds.append(reg(c, IN_AUTOSET, i["autoset"][n]))
+        gain = i["gain"][own(c)]
+        cmds.append(reg(c, IN_GAIN, round(max(0.0, min(gain_max(c), gain)) * 10)))
+    for c in MIC_INPUTS:
+        cmds.append(reg(c, IN_48V_LEVEL, value(i["p48"], MIC_INPUTS, c)))
+    for c in LEVEL_INPUTS:
+        cmds.append(reg(c, IN_48V_LEVEL, value(i["level"], LEVEL_INPUTS, c)))
+    for c in HIZ_INPUTS:
+        cmds.append(reg(c, IN_HIZ, value(i["hiz"], HIZ_INPUTS, c)))
+    for c in AUTOSET_INPUTS:
+        cmds.append(reg(c, IN_AUTOSET, value(i["autoset"], AUTOSET_INPUTS, c)))
     for c in range(N_OUT):
-        cmds.append(reg(OUT_CH + c, OUT_PHASE, o["phase"][c]))
+        cmds.append(reg(OUT_CH + c, OUT_PHASE, 0))
     for c in range(N_LINE_OUT + 2):
         cmds.append(reg(OUT_CH + c, OUT_LEVEL, o["level"][c]))
 
@@ -160,6 +180,20 @@ def usb_commands(s, st=None):
         ff802.reg_cmd(REG_SPDIF_PRO, s["spdif_pro"]),
     ]
     return cmds + fxmod.commands(s["fx"], FX, st, usb=True)
+
+
+def apply_phase(s, gains, n_src):
+    """Phase invert, in place in the gain matrix (out-major, n_src sources a row, the inputs
+    first): a negative gain inverts a crosspoint. An inverted input is inverted in every mix, an
+    inverted output takes everything the mixer sends it inverted."""
+    for o in range(N_OUT):
+        row = o * n_src
+        if s["out"]["phase"][o]:
+            for k in range(row, row + n_src):
+                gains[k] = -gains[k]
+        for c in range(N_IN):
+            if s["in"]["phase"][c]:
+                gains[row + c] = -gains[row + c]
 
 
 def decode_usb_status(word):

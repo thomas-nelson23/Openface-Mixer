@@ -1,6 +1,7 @@
 # Openface Mixer
 
 A TotalMix-style mixer and control panel for the **RME Digiface USB**, the
+**RME Babyface Pro and Pro FS** (ALSA hardware mixer), the
 **RME Fireface 802** (FireWire, or USB in Class Compliant mode), the **RME Fireface UFX**
 (FireWire or USB in Class Compliant mode), the **RME Fireface UCX II, UFX II, UFX III and UFX+**
 (USB in Class Compliant mode), the **RME Fireface 800 and 400** (FireWire), and the **RME HDSPe RayDAT, AIO, AIO Pro and AES**
@@ -14,7 +15,11 @@ RME's TotalMix only runs on Windows and macOS. Linux streams audio to these inte
 `snd-fireface` for the 802, UFX, 800 and 400 over FireWire, `snd-hdspm` or `snd-hdspe` for the HDSPe
 cards), but nothing gave them the TotalMix workflow. Openface Mixer drives the interface's own
 DSP mixer, over USB or FireWire on the Firefaces and the Digiface and through the kernel driver
-on the HDSPe cards, with the familiar TotalMix workflow.
+on the HDSPe cards and Babyface Pro series.
+
+For the [Babyface Pro and Pro FS](docs/HARDWARE.md#rme-babyface-pro-and-pro-fs), select
+the **Pro Audio** profile in PipeWire for multichannel audio. Both models support Class
+Compliant mode. Live hardware meters require the `snd-usb-babyface-pro` driver in proprietary mode.
 
 - **Mixer view:** Hardware Inputs, Playback and Hardware Outputs, one row each.
   Pick an output, and the input and playback faders set the submix sent to it.
@@ -70,7 +75,8 @@ on the HDSPe cards, with the familiar TotalMix workflow.
   the view under a name; click a filled slot to bring it back. A layout never changes the mix
   (a strip it hides has its solo switched off). Layouts are saved per device.
 - **Meters like TotalMix:** the bright bar is the RMS level and the dimmer bar above it the
-  peak, on interfaces that report RMS (Digiface, USB Firefaces, and HDSPe inputs and
+  peak, on interfaces that report RMS (Digiface, Babyface Pro and Pro FS in proprietary
+  mode, USB Firefaces, and HDSPe inputs and
   playback; the FireWire Firefaces show peak only). On the View tab, *Meters show* chooses
   between *Peak + RMS*, *Peak*, *RMS* and *True peak*; the number under the meter follows it.
   True peak (ITU-R BS.1770) is worked out on the computer from the interface's PipeWire
@@ -220,7 +226,7 @@ runs at.
 
 ### Recording
 
-Openface records straight to files, without a DAW: one WAV file per channel.
+Openface records straight to files, without a DAW: one WAV or FLAC file per channel.
 
 ![The recorder: R buttons on the strips, and the folder, counter and Record in the top bar](docs/screenshots/recording.png)
 
@@ -239,13 +245,18 @@ Openface records straight to files, without a DAW: one WAV file per channel.
   interface's sample rate. Nothing is ever overwritten.
 - **Folder:** the folder button in the top bar shows where takes go, `~/Music/Openface` to
   begin with. Click it to choose another folder, open it, or open the last take.
+- **File format:** WAV to begin with. Choose **FLAC** in the same menu for smaller files
+  with exactly the same audio (lossless) and no 4 GB limit. The choice is remembered, and the
+  folder button shows it. FLAC is offered when Openface was built with the FLAC library:
+  `make install` in a terminal adds it (the `flac` package on Arch, `libflac-dev` on Debian and Ubuntu, `flac-devel` on
+  Fedora and openSUSE).
 - **What is recorded:** inputs are recorded as they arrive at the interface, before the mixer:
   faders, mutes, pans and solo don't change the files. Playback channels are recorded as your
   programs play them. The mix outputs can't be recorded, because the interface mixes them
   itself and doesn't send them back to the computer.
 - A take stops by itself, with complete files, when the disk is nearly full, the sample rate
   changes, the interface is unplugged, or a file reaches the 4 GB a WAV file can hold (about
-  8 hours mono or 4 hours stereo at 48 kHz). Closing the window to the tray keeps recording;
+  8 hours mono or 4 hours stereo at 48 kHz; FLAC has no such limit). Closing the window to the tray keeps recording;
   quitting ends the take. Recording runs in a program of its own
   (`openface-mixer-recorder`), so a slow disk can't disturb the mixer.
 - Recording needs PipeWire to show the channels. If a take says a channel has no port, switch
@@ -465,7 +476,7 @@ protocols, channel mappings, and meters.
 | `~/.config/openface-mixer/ufx/`, `ufxfw/`, `ufx2/`, `ufx3/`, `ufxplus/` | The same for each UFX model and connection |
 | `~/.config/openface-mixer/raydat/`, `aio/`, `aiopro/`, `aes/` | The same for the HDSPe cards |
 | `~/.config/openface-mixer/device` | The device the GUI opened last |
-| `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys and the Tray icon setting, shared by all devices |
+| `~/.config/openface-mixer/ui.json` | Window (UI) scale and size, the Updates choices, the meter options, the ARC USB keys, the recordings folder and file format, and the Tray icon setting, shared by all devices |
 | `~/.config/openface-mixer/audio-nodes` | The interface's PipeWire devices as the engine found them, for the recorder (one per interface, beside its `state.json`) |
 | `~/Music/Openface/` | Recordings, a dated folder per take (the folder can be changed from the top bar) |
 | `~/.cache/openface-mixer/engine-<device>.log` | Engine log (only when started without systemd) |

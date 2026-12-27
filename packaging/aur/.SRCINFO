@@ -15,6 +15,7 @@ pkgbase = openface-mixer-git
 	depends = libusb
 	depends = alsa-utils
 	depends = libpulse
+	depends = flac
 	depends = hicolor-icon-theme
 	provides = openface-mixer
 	conflicts = openface-mixer
