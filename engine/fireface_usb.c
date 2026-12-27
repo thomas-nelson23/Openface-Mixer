@@ -53,7 +53,7 @@ const struct ffusb_model ucx2usb_model = {
 	.card = "Fireface UCX II", .n_in = 20, .n_out = 20,
 	.n_src_in = 20, .control_port = 1, .vol_reg = 0x0500, .vol_step = 0x40,
 	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd, .dump_end = 0x2fc0,
-	.room_reg = 0x3400, .room_report = 0x35d0, .room_n = 20 * 0x20,
+	.room_reg = 0x3400, .room_report = 0x35d0, .room_n = 20 * 0x20, .autoset_reg = 0x000a,
 };
 const struct ffusb_model ufxusb_model = {
 	.card = "Fireface UFX (", .n_in = 30, .n_out = 30,
@@ -214,6 +214,8 @@ int ff802usb_handle_sysex(const uint8_t *msg, size_t len, struct ff802usb_info *
 				info->clock = (int)val;
 			else if (reg == info->m->rate_reg)
 				info->rate = (int)val;
+			if (info->reported)
+				info->reported(info->h, reg, (uint16_t)val);
 		}
 	} else if (subid >= 1 && subid <= 5) {
 		info->level_packets++;
@@ -276,6 +278,26 @@ long ff802usb_proc_avail(const char *text, int sub)
 
 /* ---------- ALSA sequencer ---------- */
 
+/* The controls that are followed when they change on the unit: every output's volume, then the
+ * Autoset of the first inputs. Outputs are pairs in the app, and share a slot of ofm_shm.unit[]. */
+#define FOLLOW_OUT  (2 * OFM_UNIT_VOLUMES)
+#define N_FOLLOW    (FOLLOW_OUT + OFM_UNIT_AUTOSET)
+
+#define N_BEFORE    16   /* a send per 20 ms tick for FFUSB_CROSS_MS */
+
+struct followed {
+	bool heard;                 /* a report that may be a change, not looked at yet */
+	bool crossed;               /* it came within FFUSB_CROSS_MS of the last send */
+	uint16_t val;
+	/* what it had before each send of the current run of them (a fader being dragged), the
+	 * last N_BEFORE; UNSENT where there is none */
+	uint32_t before[N_BEFORE];
+	unsigned int n_before;
+	struct timespec sent;       /* when that was */
+	bool arrived;               /* the unit is known to have what was sent */
+	bool in_dump;               /* reported since the dump was asked for */
+};
+
 struct ff802usb {
 	const struct ffusb_model *m;
 	int fd;
@@ -314,6 +336,14 @@ struct ff802usb {
 	int verify_round;           /* checks since the last one that found nothing to resend */
 	uint16_t reg_val[FFUSB_N_REGS];
 	uint8_t reg_seen[FFUSB_N_REGS / 8];
+
+	/* changes made on the unit */
+	struct followed followed[N_FOLLOW];
+	int autoset_cmd[OFM_UNIT_AUTOSET];   /* the slot of dev_cmd that sets it, or -1 */
+	bool linked[OFM_UNIT_AUTOSET / 2];   /* the input pair is stereo in the unit */
+	bool dumping;               /* a dump is coming, asked for at dump_asked_at */
+	bool dump_overlaps;         /* the last one may not have been over then */
+	struct timespec dump_asked_at;
 };
 
 bool ffusb_auto_verify = true;
@@ -491,8 +521,27 @@ struct ffusb_port ffusb_port = { seq_write_sysex, output_room };
 
 /* ---------- backend ---------- */
 
+static void forget_before(struct followed *w)
+{
+	memset(w->before, 0xff, sizeof(w->before));
+	w->n_before = 0;
+}
+
+static bool had_before(const struct followed *w, uint16_t val)
+{
+	for (int i = 0; i < N_BEFORE; i++)
+		if (w->before[i] == val)
+			return true;
+	return false;
+}
+
 static void forget_sent(struct ff802usb *f)
 {
+	memset(f->followed, 0, sizeof(f->followed));
+	for (int i = 0; i < N_FOLLOW; i++)
+		forget_before(&f->followed[i]);
+	for (int i = 0; i < OFM_UNIT_AUTOSET; i++)
+		f->autoset_cmd[i] = -1;
 	memset(f->sent_gain, 0xff, sizeof(f->sent_gain));
 	memset(f->sent_vol, 0xff, sizeof(f->sent_vol));
 	memset(f->sent_cmd, 0, sizeof(f->sent_cmd));
@@ -505,6 +554,212 @@ static void forget_sent(struct ff802usb *f)
 	f->verify_round = 0;
 }
 
+static long ms_since(const struct timespec *t)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (now.tv_sec - t->tv_sec) * 1000 + (now.tv_nsec - t->tv_nsec) / 1000000;
+}
+
+static int ask_for_dump(struct ff802usb *f)
+{
+	f->budget = FF802USB_MSG_LEN;
+	int r = write_reg(f, f->m->dump);
+	if (r < 0)
+		return r;
+	f->dump_overlaps = f->dumping;
+	f->dumping = true;
+	clock_gettime(CLOCK_MONOTONIC, &f->dump_asked_at);
+	for (int i = 0; i < N_FOLLOW; i++)
+		f->followed[i].in_dump = false;
+	return 0;
+}
+
+/* ---------- changes made on the unit (see fireface_usb.h) ---------- */
+
+/* The followed control behind a register, or -1. */
+static int followed_reg(const struct ffusb_model *m, unsigned int reg)
+{
+	if (!m->autoset_reg)
+		return -1;
+	if (reg >= m->vol_reg && reg < (unsigned int)m->vol_reg + m->vol_step * FOLLOW_OUT)
+		return (reg - m->vol_reg) % m->vol_step ? -1 : (int)(reg - m->vol_reg) / m->vol_step;
+	if (reg >= m->autoset_reg && reg < m->autoset_reg + 0x40u * OFM_UNIT_AUTOSET)
+		return (reg - m->autoset_reg) % 0x40 ? -1 :
+		       FOLLOW_OUT + (int)(reg - m->autoset_reg) / 0x40;
+	return -1;
+}
+
+static unsigned int register_of(const struct ffusb_model *m, int i)
+{
+	return i < FOLLOW_OUT ? (unsigned int)(m->vol_reg + m->vol_step * i) :
+				(unsigned int)(m->autoset_reg + 0x40 * (i - FOLLOW_OUT));
+}
+
+static int unit_slot(int i)
+{
+	return i < FOLLOW_OUT ? i / 2 : i - FOLLOW_OUT + OFM_UNIT_VOLUMES;
+}
+
+/* The value a followed control was changed to on the unit, if the mix doesn't have it yet. */
+static bool unit_change(const struct ofm_shm *s, int i, uint16_t *val)
+{
+	int slot = unit_slot(i);
+	uint32_t ack = atomic_load_explicit(&s->unit_ack[slot], memory_order_acquire);
+	uint32_t word = atomic_load_explicit(&s->unit[slot], memory_order_relaxed);
+	if (word == ack)
+		return false;
+	*val = (uint16_t)word;
+	return true;
+}
+
+/* An output's volume register: the unit's own change or else the mix's. *changed: the former. */
+static uint16_t wanted_vol(const struct ff802usb *f, const struct ofm_shm *s, int o, bool *changed)
+{
+	uint16_t v;
+	*changed = f->m->autoset_reg && o < FOLLOW_OUT && unit_change(s, o, &v);
+	return *changed ? v : (uint16_t)ff802_out_vol(s->out_gain[o]);
+}
+
+/* The same for the setting in a slot of dev_cmd, whatever register it is for. */
+static uint32_t wanted_cmd(struct ff802usb *f, const struct ofm_shm *s, int slot)
+{
+	uint32_t c = s->dev_cmd[slot];
+	int i = c ? followed_reg(f->m, (c >> 16) & 0x7fff) : -1;
+	uint16_t v;
+	if (i < FOLLOW_OUT)
+		return c;
+	f->autoset_cmd[i - FOLLOW_OUT] = slot;
+	return ff802_parity(unit_change(s, i, &v) ? (c & 0x7fff0000) | v : c);
+}
+
+/* What was sent last to a followed control, or UNSENT. */
+static uint32_t sent_to(const struct ff802usb *f, int i)
+{
+	if (i < FOLLOW_OUT)
+		return f->sent_vol[i];
+	int slot = f->autoset_cmd[i - FOLLOW_OUT];
+	return slot < 0 || !f->sent_cmd[slot] ? UNSENT : f->sent_cmd[slot] & 0xffff;
+}
+
+static bool *touched_flag(struct ff802usb *f, int i)
+{
+	return i < FOLLOW_OUT ? &f->touched_vol[i] : &f->touched_cmd[f->autoset_cmd[i - FOLLOW_OUT]];
+}
+
+/* A followed control is about to be sent something else than before. */
+static void note_send(struct ff802usb *f, int i, uint32_t before)
+{
+	struct followed *w = &f->followed[i];
+	w->heard = w->arrived = false;
+	if (ms_since(&w->sent) >= FFUSB_CROSS_MS)
+		forget_before(w);
+	w->before[w->n_before++ % N_BEFORE] = before;
+	clock_gettime(CLOCK_MONOTONIC, &w->sent);
+}
+
+/* The unit reported a register (ff802usb_info.reported). */
+static void unit_reported(void *h, unsigned int reg, uint16_t val)
+{
+	struct ff802usb *f = h;
+	long asked = f->dumping ? ms_since(&f->dump_asked_at) : 0;
+	if (asked >= FFUSB_DUMP_TIMEOUT_MS)
+		f->dumping = false;
+	/* what may still belong to the dump before this one */
+	bool old = f->dumping && f->dump_overlaps && asked < FFUSB_DUMP_MIN_MS;
+	if (f->m->dump_end && reg == f->m->dump_end && !old)
+		f->dumping = false;
+	int i = followed_reg(f->m, reg);
+	if (i < 0 || old)
+		return;
+	struct followed *w = &f->followed[i];
+	if (f->dumping && !w->in_dump) {
+		w->in_dump = true;
+		return;
+	}
+	w->heard = true;
+	w->val = val;
+	w->crossed = ms_since(&w->sent) < FFUSB_CROSS_MS;
+}
+
+static void now_has(struct ff802usb *f, int i, uint16_t val)
+{
+	forget_before(&f->followed[i]);
+	if (i < FOLLOW_OUT)
+		f->sent_vol[i] = val;
+	else
+		f->sent_cmd[f->autoset_cmd[i - FOLLOW_OUT]] =
+			ff802_parity((uint32_t)register_of(f->m, i) << 16 | val);
+}
+
+static void publish(struct ofm_shm *s, int slot, uint16_t val)
+{
+	uint32_t serial = atomic_load_explicit(&s->unit[slot], memory_order_relaxed) >> 16;
+	atomic_store_explicit(&s->unit[slot], (serial % 0xffff + 1) << 16 | val,
+			      memory_order_release);
+}
+
+/* Takes over what was changed on the unit, and passes it on to the GUI. */
+static void take_unit_changes(struct ff802usb *f, struct ofm_shm *s)
+{
+	for (int i = 0; f->m->autoset_reg && i < N_FOLLOW; i++) {
+		struct followed *w = &f->followed[i];
+		if (!w->heard)
+			continue;
+		uint32_t sent = sent_to(f, i);
+		bool changed;
+		uint32_t want = i < FOLLOW_OUT ? wanted_vol(f, s, i, &changed) :
+				sent == UNSENT ? 0 :
+				wanted_cmd(f, s, f->autoset_cmd[i - FOLLOW_OUT]) & 0xffff;
+		if (sent != UNSENT && want == sent && ms_since(&w->sent) < FFUSB_CROSS_MS)
+			continue;            /* a later report may take it back */
+		w->heard = false;
+		int slot = unit_slot(i);
+		if (sent == UNSENT || want != sent || w->val == sent ||
+		    (w->crossed && had_before(w, w->val)) || !ofm_unit_valid(slot, w->val))
+			continue;
+
+		now_has(f, i, w->val);
+		w->arrived = true;
+		/* a change that crossed one of the app's: which of the two the unit has now, the
+		 * check will tell. Otherwise there is nothing to check. */
+		if (!w->crossed)
+			*touched_flag(f, i) = false;
+		publish(s, slot, w->val);
+
+		/* the other side of a pair has the same value in the app. The unit changes both
+		 * when they are stereo there; the check finds it if it did not */
+		int other = i ^ 1;
+		if (i >= FOLLOW_OUT && !f->linked[(i - FOLLOW_OUT) / 2])
+			continue;
+		if (i >= FOLLOW_OUT)
+			publish(s, unit_slot(other), w->val);
+		if (sent_to(f, other) == UNSENT || sent_to(f, other) == w->val)
+			continue;
+		now_has(f, other, w->val);
+		*touched_flag(f, other) = true;
+		f->touched = true;
+		f->dump_asked = false;       /* a dump on its way may have the old value */
+		clock_gettime(CLOCK_MONOTONIC, &f->last_sent);
+	}
+}
+
+/* With a whole dump in: a control that had arrived, was not sent since and is reported with
+ * another value was changed on the unit, and the report of that was lost. */
+static void find_unit_changes(struct ff802usb *f)
+{
+	for (int i = 0; f->m->autoset_reg && i < N_FOLLOW; i++) {
+		struct followed *w = &f->followed[i];
+		unsigned int reg = register_of(f->m, i);
+		if (!w->arrived || sent_to(f, i) == UNSENT || *touched_flag(f, i) ||
+		    !(f->reg_seen[reg / 8] & (1u << (reg % 8))) || f->reg_val[reg] == sent_to(f, i))
+			continue;
+		w->heard = true;
+		w->val = f->reg_val[reg];
+		w->crossed = false;
+	}
+}
+
 static void *create_model(const struct ffusb_model *m)
 {
 	struct ff802usb *f = calloc(1, sizeof(*f));
@@ -513,7 +768,8 @@ static void *create_model(const struct ffusb_model *m)
 	f->m = m;
 	f->fd = -1;
 	f->info = (struct ff802usb_info){ .m = m, .clock = -1, .rate = -1,
-					  .reg_val = f->reg_val, .reg_seen = f->reg_seen };
+					  .reg_val = f->reg_val, .reg_seen = f->reg_seen,
+					  .reported = unit_reported, .h = f };
 	forget_sent(f);
 	return f;
 }
@@ -624,14 +880,15 @@ static int open_dev(void *h)
 
 	memset(&f->rx, 0, sizeof(f->rx));
 	f->info = (struct ff802usb_info){ .m = f->m, .clock = -1, .rate = -1,
-					  .reg_val = f->reg_val, .reg_seen = f->reg_seen };
+					  .reg_val = f->reg_val, .reg_seen = f->reg_seen,
+					  .reported = unit_reported, .h = f };
 	f->seen_levels = 0;
 	clock_gettime(CLOCK_MONOTONIC, &f->last_levels);
 	f->last_reply = f->last_levels;
 	forget_sent(f);
 	/* ask for every register, for the clock source and sample rate */
-	f->budget = FF802USB_MSG_LEN;
-	write_reg(f, f->m->dump);
+	f->dumping = true;           /* maybe, from an engine that ran before */
+	ask_for_dump(f);
 	return DFU_STATE_NO_REPLY;   /* open; ACTIVE once the unit has answered (link_state) */
 
 fail:
@@ -655,13 +912,6 @@ static bool device_present(struct ff802usb *f)
 	return ioctl(f->fd, SNDRV_SEQ_IOCTL_GET_CLIENT_INFO, &ci) == 0 &&
 	       strcmp(ci.name, f->dev_name) == 0 &&
 	       ioctl(f->fd, SNDRV_SEQ_IOCTL_GET_SUBSCRIPTION, &sub) == 0;
-}
-
-static long ms_since(const struct timespec *t)
-{
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	return (now.tv_sec - t->tv_sec) * 1000 + (now.tv_nsec - t->tv_nsec) / 1000000;
 }
 
 static int link_state(struct ff802usb *f)
@@ -725,7 +975,11 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 	/* the mix first, it's what is heard; then the channel settings */
 	int n_src = m->n_src_in + m->n_out;
 	for (int o = 0; o < m->n_out; o++) {
-		bool muted = !(s->out_gain[o] > 0.0f);   /* volume only goes down to -65 dB */
+		bool changed;
+		uint32_t v = wanted_vol(f, s, o, &changed);
+		/* volume only goes down to -65 dB. An output the app has muted or off stays silent
+		 * until the app has taken in what was changed on the unit */
+		bool muted = !(s->out_gain[o] > 0.0f) || (changed && v == (uint16_t)ff802_out_vol(0.0f));
 		for (int k = 0; k < n_src; k++) {
 			int shm_source = k < m->n_src_in ? k : OFM_N_IN + k - m->n_src_in;
 			float lin = muted ? 0.0f : s->gain[o][shm_source];
@@ -739,23 +993,30 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 			f->sent_gain[o][k] = g;
 			f->touched_gain[o][k] = true;
 		}
-		uint32_t v = (uint16_t)ff802_out_vol(s->out_gain[o]);
 		if (v != f->sent_vol[o] && (room = room && f->budget >= FF802USB_MSG_LEN)) {
 			if ((r = send_setting(f, ffusb_vol_cmd(m, o, (int16_t)v), &primed)) < 0)
 				return r;
+			if (m->autoset_reg)
+				note_send(f, o, f->sent_vol[o]);
 			f->sent_vol[o] = v;
 			f->touched_vol[o] = true;
 		}
 	}
 	for (int i = 0; i < OFM_N_DEV_CMD; i++) {
-		uint32_t c = s->dev_cmd[i];
+		uint32_t c = wanted_cmd(f, s, i);
+		unsigned int reg = (c >> 16) & 0x7fff;
+		if (m->autoset_reg && (reg & 0x3f) == 2 && reg >> 6 < OFM_UNIT_AUTOSET)
+			f->linked[reg >> 7] = c & 1;    /* the stereo flag, input 1's 0x0002 */
 		if (c == 0 || c == f->sent_cmd[i] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 			continue;
 		if ((r = send_setting(f, c, &primed)) < 0)
 			return r;
+		int w = followed_reg(m, reg);
+		if (w >= FOLLOW_OUT)
+			note_send(f, w, f->sent_cmd[i] ? f->sent_cmd[i] & 0xffff : UNSENT);
 		f->sent_cmd[i] = c;
 		f->touched_cmd[i] = true;
-		if (((c >> 16) & 0x7fff) == m->clock_reg) {
+		if (reg == m->clock_reg) {
 			clock_gettime(CLOCK_MONOTONIC, &f->clock_written);
 			f->clock_dump_due = true;
 		}
@@ -777,8 +1038,7 @@ int ffusb_verify_start(void *h)
 	f->info.dump_ended = false;
 	f->dump_came = false;
 	f->seen_regs = f->info.reg_packets;
-	f->budget = FF802USB_MSG_LEN;
-	int r = write_reg(f, f->m->dump);
+	int r = ask_for_dump(f);
 	if (r < 0)
 		return r;
 	f->dump_asked = true;
@@ -825,6 +1085,7 @@ int ffusb_verify_finish(void *h)
 	bool resend = round < FFUSB_VERIFY_ROUNDS;
 	int n_src = m->n_src_in + m->n_out;
 
+	find_unit_changes(f);
 	f->dump_asked = false;
 	f->touched = false;
 	for (int i = 0; i < OFM_N_DEV_CMD; i++) {
@@ -832,6 +1093,9 @@ int ffusb_verify_finish(void *h)
 			continue;
 		f->touched_cmd[i] = false;
 		int same = reported_as(f, f->sent_cmd[i]);
+		int w = followed_reg(m, (f->sent_cmd[i] >> 16) & 0x7fff);
+		if (w >= FOLLOW_OUT && same == 1)
+			f->followed[w].arrived = true;
 		differ += same == 0;
 		if (resend && (same == 0 || (same < 0 && round == 1))) {
 			f->sent_cmd[i] = 0;       /* sync_mix sends it again */
@@ -842,6 +1106,8 @@ int ffusb_verify_finish(void *h)
 		if (f->touched_vol[o]) {
 			f->touched_vol[o] = false;
 			int same = reported_as(f, ffusb_vol_cmd(m, o, (int16_t)f->sent_vol[o]));
+			if (m->autoset_reg && same == 1)
+				f->followed[o].arrived = true;
 			differ += same == 0;
 			if (resend && (same == 0 || (same < 0 && round == 1))) {
 				f->sent_vol[o] = UNSENT;
@@ -898,15 +1164,18 @@ static int meters(void *h, struct ofm_shm *s)
 	bool clock_settled = ms_since(&f->clock_written) > CLOCK_READBACK_MS;
 	if (f->clock_dump_due && clock_settled && !(ffusb_auto_verify && f->touched)) {
 		f->clock_dump_due = false;
-		f->budget = FF802USB_MSG_LEN;
-		write_reg(f, f->m->dump);
+		ask_for_dump(f);
 	}
+
+	take_unit_changes(f, s);     /* before the check, which would send the old value again */
 
 	/* compare and resend, once the settings have stopped changing */
 	if (ffusb_auto_verify) {
 		if (f->dump_asked) {
-			if (dump_done(f))
+			if (dump_done(f)) {
 				ffusb_verify_finish(f);
+				take_unit_changes(f, s);
+			}
 		} else if (f->touched && ms_since(&f->last_sent) >= FFUSB_SETTLE_MS &&
 			   (!f->clock_dump_due || clock_settled)) {
 			int r = ffusb_verify_start(f);

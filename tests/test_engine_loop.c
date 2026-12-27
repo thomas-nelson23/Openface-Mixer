@@ -211,7 +211,9 @@ static struct ofm_shm *check_shm(void)
 	check("desktop_capture_link", offsetof(struct ofm_shm, desktop_capture_link), 91676);
 	check("panel", offsetof(struct ofm_shm, panel), 91700);
 	check("panel_ack", offsetof(struct ofm_shm, panel_ack), 91772);
-	check("segment size", sizeof(struct ofm_shm), 91844);
+	check("unit", offsetof(struct ofm_shm, unit), 91844);
+	check("unit_ack", offsetof(struct ofm_shm, unit_ack), 91900);
+	check("segment size", sizeof(struct ofm_shm), 91956);
 
 	first.be = second.be = &fake_backend;
 	check("first engine", shm_setup(&first), 0);
@@ -952,6 +954,63 @@ static void remove_conf(void)
 	rmdir(path);
 }
 
+/* Changes made on the interface with no window to take them in: they are saved, and there again
+ * after the shared memory is gone (a restart of the computer). */
+static void check_unit_changes(struct ofm_shm *s)
+{
+	static struct data d, next;
+	char path[512], matrix[512], name[64], key[sizeof(fake_key)];
+	struct stat st;
+
+	engine_init(&d, s);
+	memset((void *)s->unit, 0, sizeof(s->unit));
+	memset((void *)s->unit_ack, 0, sizeof(s->unit_ack));
+	write_conf("");
+	config_path(&d, "unit-changes.conf", path, sizeof(path));
+	unit_changes_save(&d, true);
+	check("nothing changed, no file", stat(path, &st) < 0, 1);
+
+	s->unit[2] = 7u << 16 | (uint16_t)-123;
+	s->unit[OFM_UNIT_VOLUMES + 1] = 3u << 16 | 1;
+	s->unit[4] = s->unit_ack[4] = 5u << 16 | 10;    /* this one the window has */
+	unit_changes_save(&d, false);
+	check("not while it is still being turned", stat(path, &st) < 0, 1);
+	d.hw_ticks += UNIT_SAVE_TICKS;
+	unit_changes_save(&d, false);
+	check("saved once it stands", stat(path, &st), 0);
+
+	/* a new segment: with a saved mix, the changes come on top of it */
+	memcpy(key, fake_key, sizeof(key));
+	next.be = &fake_backend;
+	config_path(&d, "matrix.bin", matrix, sizeof(matrix));
+	FILE *f = fopen(path, "a");
+	fputs("3 999\n99 1\n-1 1\n", f);                /* what no engine writes */
+	fclose(f);
+	static struct ofm_shm mix;
+	f = fopen(matrix, "wb");
+	fwrite("OFM5", 1, 4, f);
+	fwrite(mix.gain, sizeof(mix.gain), 1, f);
+	fwrite(mix.out_gain, sizeof(mix.out_gain), 1, f);
+	fclose(f);
+	shm_name(&next, name, sizeof(name));
+	shm_unlink(name);
+	check("next engine", shm_setup(&next), 0);
+	check("volume", (int16_t)next.shm->unit[2], -123);
+	check("is still to be taken in", next.shm->unit[2] != next.shm->unit_ack[2], 1);
+	check("Autoset", next.shm->unit[OFM_UNIT_VOLUMES + 1] & 0xffff, 1);
+	check("not what the window had", next.shm->unit[4], 0);
+	check("nor nonsense", next.shm->unit[3], 0);
+
+	/* a window takes them in: the file goes */
+	for (int i = 0; i < OFM_N_UNIT; i++)
+		next.shm->unit_ack[i] = next.shm->unit[i];
+	unit_changes_save(&next, true);
+	check("the file is gone", stat(path, &st) < 0, 1);
+	shm_unlink(name);
+	unlink(matrix);
+	remove_conf();
+}
+
 static void check_capture_levels(struct ofm_shm *s)
 {
 	static struct data d;
@@ -1499,6 +1558,7 @@ int main(void)
 	check_pipewire(s);
 	check_nodes_parse();
 	check_routing_plan();
+	check_unit_changes(s);
 	check_capture_levels(s);
 	check_card_nodes(s);
 	check_assigned_ports_keep_engine(s);

@@ -477,6 +477,287 @@ static void check_room_eq(void)
 	be->destroy(h);
 }
 
+/* ---------- changes made on the unit ---------- */
+
+#define VOL(o, v)   ((uint32_t)(0x0500 + 0x40 * (o)) << 16 | (uint16_t)(v))
+#define AUTO(i, on) ((uint32_t)(0x40 * (i) + 0x0a) << 16 | (on))
+#define DUMP_END    0x2fc00000u
+
+/* Meter reads for ms, as the engine does them with a window open, and a sync after each as its
+ * tick. Returns the settings sent, without dump requests and keep-alives. */
+static int run_unit(void *h, struct ofm_shm *s, int ms)
+{
+	int settings = 0;
+	for (int t = 0; t < ms; t += 20) {
+		clock_ms += 20;
+		n_sent = 0;
+		ofm_backend_ucx2.meters(h, s);
+		ofm_backend_ucx2.sync(h, s, false);
+		for (int i = 0; i < n_sent && i < MAX_SENT; i++)
+			settings += sent[i].subid == 0 &&
+				    sent[i].word != ff802_parity(ucx2usb_model.dump);
+	}
+	return settings;
+}
+
+/* The unit's answer to a dump request: volumes of outputs 1 and 2, Autoset of inputs 1 and 2. */
+static void unit_dump(void *h, int vol1, int vol2, int auto1, int auto2)
+{
+	reports(h, (uint32_t[]){ AUTO(0, auto1), AUTO(1, auto2), VOL(0, vol1), VOL(1, vol2) }, 4);
+	reports(h, &(uint32_t){ DUMP_END }, 1);
+}
+
+static int16_t unit_val(const struct ofm_shm *s, int slot)
+{
+	return (int16_t)s->unit[slot];
+}
+
+static bool unit_pending(const struct ofm_shm *s, int slot)
+{
+	return s->unit[slot] != s->unit_ack[slot];
+}
+
+/* A connected unit that has the mix: outputs 1/2 at 0 dB, Autoset off, everything checked. */
+static void *unit_with_mix(struct ofm_shm *s, bool linked)
+{
+	void *h = ofm_backend_ucx2.create();
+	memset(s, 0, sizeof(*s));
+	s->out_gain[0] = s->out_gain[1] = 1.0f;
+	s->gain[0][0] = 1.0f;
+	s->dev_cmd[0] = 0x00020000u | linked;
+	s->dev_cmd[1] = AUTO(0, 0);
+	s->dev_cmd[2] = AUTO(1, 0);
+	port_room = 1 << 20;
+	ofm_backend_ucx2.sync(h, s, true);
+	for (int check = 0; check < 2; check++) {
+		run_unit(h, s, 1300);                   /* settles; a dump is asked for */
+		unit_dump(h, 0, 0, 0, 0);
+		run_unit(h, s, 40);
+	}
+	run_unit(h, s, 6000);
+	check("unit: a clean start", run_unit(h, s, 3000), 0);
+	for (int i = 0; i < OFM_N_UNIT; i++)
+		check("unit: nothing taken for a change", s->unit[i], 0);
+	return h;
+}
+
+static void check_unit_connect(void)
+{
+	static struct ofm_shm s;
+	const struct ofm_backend *be = &ofm_backend_ucx2;
+	void *h = be->create();
+
+	/* the unit has other levels than the saved mix: they never get into the mix, whether they
+	 * are reported before the mix is sent, while it is or after it */
+	memset(&s, 0, sizeof(s));
+	s.out_gain[0] = s.out_gain[1] = 1.0f;
+	s.dev_cmd[1] = AUTO(0, 1);
+	port_room = 1 << 20;
+	reports(h, (uint32_t[]){ VOL(0, -300), VOL(0, -300), AUTO(0, 0) }, 3);
+	be->meters(h, &s);
+	n_sent = 0;
+	be->sync(h, &s, true);
+	bool found = false;
+	for (int i = 0; i < n_sent; i++)
+		found |= sent[i].word == ff802_parity(VOL(0, 0));
+	check("connect: the saved level goes out", found, 1);
+	run_unit(h, &s, 1300);                          /* the check's dump is on its way */
+	reports(h, (uint32_t[]){ VOL(0, -300), VOL(1, 0), AUTO(0, 0) }, 3);     /* both were lost */
+	reports(h, &(uint32_t){ DUMP_END }, 1);
+	check("connect: what was lost goes again", run_unit(h, &s, 20) >= 2, 1);
+	check("connect: and is not a change", s.unit[0] | s.unit[OFM_UNIT_VOLUMES], 0);
+	be->destroy(h);
+}
+
+static void check_unit_changes(void)
+{
+	static struct ofm_shm s;
+	const int A1 = OFM_UNIT_VOLUMES;
+	void *h = unit_with_mix(&s, false);
+
+	/* the knob: taken over, passed on, and nothing sent back */
+	reports(h, &(uint32_t){ VOL(0, -10) }, 1);
+	reports(h, &(uint32_t){ VOL(0, -123) }, 1);
+	check("knob: nothing sent back", run_unit(h, &s, 60), 0);
+	check("knob: passed on", unit_pending(&s, 0) && unit_val(&s, 0) == -123, 1);
+	/* the window writes an older level, or the user moves another fader, before it has it */
+	s.out_gain[0] = s.out_gain[1] = powf(10.0f, -1.0f / 20);
+	check("knob: an older level from the window is not sent", run_unit(h, &s, 60), 0);
+	s.out_gain[0] = s.out_gain[1] = powf(10.0f, -12.3f / 20);
+	s.unit_ack[0] = s.unit[0];
+	check("knob: nor is its own", run_unit(h, &s, 700), 0);
+
+	/* the other side of the pair is checked, and set if the unit didn't move it along */
+	check("knob: the other side is left alone at first", run_unit(h, &s, 400), 0);
+	unit_dump(h, -123, 0, 0, 0);
+	check("knob: then set, as it had stayed behind", run_unit(h, &s, 20), 1);
+	run_unit(h, &s, 1300);
+	unit_dump(h, -123, -123, 0, 0);
+	check("knob: done", run_unit(h, &s, 6000), 0);
+
+	/* a fader in the app: later, so it wins */
+	s.out_gain[0] = s.out_gain[1] = 1.0f;
+	check("fader: sent", run_unit(h, &s, 20), 2);
+	/* a report of the old level that crossed it */
+	reports(h, &(uint32_t){ VOL(0, -123) }, 1);
+	check("fader: stays", run_unit(h, &s, 900), 0);
+	check("fader: a crossing report is no change", unit_pending(&s, 0), 0);
+	/* the unit never got it: the check sends it again, and it isn't taken for a knob turn */
+	run_unit(h, &s, 400);
+	unit_dump(h, -123, 0, 0, 0);
+	check("lost: sent again", run_unit(h, &s, 20), 1);
+	check("lost: not taken for a change", unit_pending(&s, 0), 0);
+	/* a knob turn during the next check comes on top of the dump's own line: taken over */
+	run_unit(h, &s, 1300);
+	reports(h, (uint32_t[]){ VOL(0, 0), VOL(1, 0), VOL(0, -50) }, 3);
+	reports(h, &(uint32_t){ DUMP_END }, 1);
+	check("knob during a check: not set back", run_unit(h, &s, 400), 0);
+	check("knob during a check: passed on", unit_val(&s, 0), -50);
+	s.out_gain[0] = s.out_gain[1] = powf(10.0f, -5.0f / 20);
+	s.unit_ack[0] = s.unit[0];
+	run_unit(h, &s, 1300);
+	unit_dump(h, -50, -50, 0, 0);
+	check("knob during a check: done", run_unit(h, &s, 6000), 0);
+
+	/* the knob right after a fader: once it is clear that it isn't the fader's own echo */
+	s.out_gain[0] = s.out_gain[1] = powf(10.0f, -6.0f / 20);
+	run_unit(h, &s, 20);
+	reports(h, &(uint32_t){ VOL(0, -90) }, 1);
+	check("knob after a fader: waits", (run_unit(h, &s, 200), unit_pending(&s, 0)), 0);
+	check("knob after a fader: wins", (run_unit(h, &s, 200), unit_val(&s, 0)), -90);
+	s.out_gain[0] = s.out_gain[1] = powf(10.0f, -9.0f / 20);
+	s.unit_ack[0] = s.unit[0];
+	/* had the unit taken the fader last after all, the check would bring both in line */
+	run_unit(h, &s, 1300);
+	unit_dump(h, -60, -60, 0, 0);
+	check("knob after a fader: both sides in line", run_unit(h, &s, 20), 2);
+	run_unit(h, &s, 1300);
+	unit_dump(h, -90, -90, 0, 0);
+	check("knob after a fader: done", run_unit(h, &s, 6000), 0);
+	/* a drag that the unit echoes step by step isn't a knob turn, also with echoes missing */
+	for (int v = -89; v < -80; v++) {
+		s.out_gain[0] = s.out_gain[1] = powf(10.0f, v / 200.0f);
+		run_unit(h, &s, 20);
+		if (v > -86)
+			reports(h, (uint32_t[]){ VOL(0, v - 3), VOL(1, v - 3) }, 2);
+	}
+	reports(h, (uint32_t[]){ VOL(0, -83), VOL(0, -82), VOL(0, -81) }, 3);
+	run_unit(h, &s, 1300);
+	check("drag: its echo is no change", unit_pending(&s, 0), 0);
+	unit_dump(h, -81, -81, 0, 0);
+	check("drag: done", run_unit(h, &s, 6000), 0);
+
+	/* a knob turn whose report was lost shows up in the next check */
+	s.dev_cmd[3] = 0x00410001;
+	run_unit(h, &s, 1300);
+	reports(h, &(uint32_t){ 0x00410001 }, 1);
+	unit_dump(h, -200, -200, 0, 0);
+	check("lost report: not set back", run_unit(h, &s, 60), 0);
+	check("lost report: passed on", unit_val(&s, 0), -200);
+	s.out_gain[0] = s.out_gain[1] = 0.1f;
+	s.unit_ack[0] = s.unit[0];
+
+	/* Autoset, on a pair that isn't linked */
+	reports(h, &(uint32_t){ AUTO(0, 1) }, 1);
+	check("autoset: nothing sent back", run_unit(h, &s, 60), 0);
+	check("autoset: passed on", unit_pending(&s, A1) && unit_val(&s, A1) == 1, 1);
+	check("autoset: not for the other input", unit_pending(&s, A1 + 1), 0);
+	s.dev_cmd[1] = AUTO(0, 1);
+	s.unit_ack[A1] = s.unit[A1];
+	check("autoset: nor when the window has it", run_unit(h, &s, 60), 0);
+
+	/* values the registers can't have */
+	reports(h, (uint32_t[]){ VOL(0, 61), AUTO(1, 2), VOL(2, -651) }, 3);
+	run_unit(h, &s, 60);
+	check("nonsense is left out", unit_pending(&s, 0) || unit_pending(&s, 1) ||
+	      unit_pending(&s, A1 + 1), 0);
+
+	/* no window: the change stays with the engine, also when the unit is unplugged */
+	reports(h, (uint32_t[]){ VOL(0, -321), AUTO(1, 1) }, 2);
+	run_unit(h, &s, 60);
+	n_sent = 0;
+	ofm_backend_ucx2.sync(h, &s, true);
+	bool vol1 = false, vol2 = false, old = false, autoset = false;
+	for (int i = 0; i < n_sent; i++) {
+		vol1 |= sent[i].word == ff802_parity(VOL(0, -321));
+		vol2 |= sent[i].word == ff802_parity(VOL(1, -321));
+		old |= sent[i].word == ff802_parity(VOL(0, -200));
+		autoset |= sent[i].word == ff802_parity(AUTO(1, 1));
+	}
+	check("no window: the change is what goes out again", vol1 && vol2 && autoset && !old, 1);
+	ofm_backend_ucx2.destroy(h);
+
+	/* and for the next engine */
+	h = ofm_backend_ucx2.create();
+	n_sent = 0;
+	ofm_backend_ucx2.sync(h, &s, true);
+	vol1 = false;
+	for (int i = 0; i < n_sent; i++)
+		vol1 |= sent[i].word == ff802_parity(VOL(0, -321));
+	check("next engine: has it too", vol1, 1);
+	ofm_backend_ucx2.destroy(h);
+}
+
+static void check_unit_off(void)
+{
+	static struct ofm_shm s;
+	const struct ofm_backend *be = &ofm_backend_ucx2;
+	void *h = unit_with_mix(&s, true);
+
+	/* a linked input pair has one Autoset */
+	reports(h, &(uint32_t){ AUTO(0, 1) }, 1);
+	run_unit(h, &s, 60);
+	check("linked: both inputs", unit_val(&s, OFM_UNIT_VOLUMES) == 1 &&
+	      unit_val(&s, OFM_UNIT_VOLUMES + 1) == 1, 1);
+
+	/* turned down all the way: off, in the mix too; and up again */
+	check("off: routes before", be->routes(h), 1);
+	reports(h, &(uint32_t){ VOL(0, -650) }, 1);
+	run_unit(h, &s, 60);
+	check("off: the output's sends go to zero", be->routes(h), 0);
+	reports(h, &(uint32_t){ VOL(0, -400) }, 1);
+	run_unit(h, &s, 60);
+	check("off: and come back", be->routes(h), 1);
+
+	/* muted in the app: turning the knob doesn't open it, and once the window has turned the
+	 * change down the unit goes back to off */
+	s.out_gain[0] = s.out_gain[1] = 0.0f;
+	s.unit_ack[0] = s.unit[0];
+	run_unit(h, &s, 1300);
+	unit_dump(h, -650, -650, 1, 1);
+	run_unit(h, &s, 6000);
+	reports(h, &(uint32_t){ VOL(0, -100) }, 1);
+	run_unit(h, &s, 60);
+	check("muted: passed on", unit_val(&s, 0), -100);
+	check("muted: stays silent", be->routes(h), 0);
+	s.unit_ack[0] = s.unit[0];
+	check("muted: and off again", run_unit(h, &s, 20), 2);
+
+	/* the app's own value for every level is the register's, so nothing goes back and forth */
+	int off = 0;
+	for (int v = -649; v <= 60; v++)
+		off += ff802_out_vol((float)pow(10.0, v / 10.0 / 20.0)) != v;
+	check("every level survives the way through the app", off, 0);
+	be->destroy(h);
+}
+
+/* The other models are not followed (their volume registers' reports were never looked at). */
+static void check_unit_others(void)
+{
+	static struct ofm_shm s;
+	const struct ofm_backend *be = &ofm_backend_ff802usb;
+	void *h = be->create();
+	memset(&s, 0, sizeof(s));
+	s.out_gain[0] = 1.0f;
+	port_room = 1 << 20;
+	be->sync(h, &s, true);
+	clock_ms += 500;
+	reports(h, &(uint32_t){ 0x1e000000u | (uint16_t)-100 }, 1);
+	be->meters(h, &s);
+	check("802: no change taken", s.unit[0], 0);
+	be->destroy(h);
+}
+
 int main(void)
 {
 	uint8_t msg[FF802USB_MSG_LEN];
@@ -496,6 +777,12 @@ int main(void)
 	check_dump_wait(&ofm_backend_ff802usb, &ff802usb_model);
 	check_dump_wait(&ofm_backend_ufx3, &ufx3usb_model);
 	check_room_eq();
+	ffusb_auto_verify = true;
+	check_unit_connect();
+	check_unit_changes();
+	check_unit_off();
+	check_unit_others();
+	ffusb_auto_verify = false;
 
 	check("UFX+ card match", ofm_card_match("Fireface UFX+ (123)", ufxplususb_model.card), 1);
 	check("UFX II is not UFX+", ofm_card_match("Fireface UFX II", ufxplususb_model.card), 0);

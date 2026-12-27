@@ -23,9 +23,14 @@
 #define OFM_SHM_MAGIC   0x584d464fu /* "OFMX" in little-endian byte order */
 #define OFM_N_DEV_CMD 4096                  /* device setting command slots (802/UFX/UCX II effects) */
 
-#define OFM_SHM_VERSION 18
+#define OFM_SHM_VERSION 19
 #define OFM_DESKTOP_PLAY_WORDS ((OFM_N_PLAY + 63) / 64)
 #define OFM_DESKTOP_CAPTURE_WORDS ((OFM_N_IN * 2 + 31) / 32)
+
+/* What the engine follows when it is changed on the interface itself (unit[] below). */
+#define OFM_UNIT_VOLUMES 10                 /* output pairs' levels, 0.1 dB, signed; -650 = off */
+#define OFM_UNIT_AUTOSET 4                  /* inputs 1-4's Autoset, 0 or 1 */
+#define OFM_N_UNIT (OFM_UNIT_VOLUMES + OFM_UNIT_AUTOSET)
 
 _Static_assert(sizeof(_Atomic uint32_t) == 4 && ATOMIC_INT_LOCK_FREE == 2,
 	       "desktop capture gain requires lock-free 32-bit atomics");
@@ -97,6 +102,22 @@ struct ofm_shm {
 	 * the word after updating the matrix. Zero means no pending change. */
 	_Atomic uint32_t panel[3][6];
 	_Atomic uint32_t panel_ack[3][6];
+
+	/* Changes made on the unit (Fireface UCX II), the latest of each control. The engine
+	 * publishes serial << 16 | value (never 0), the GUI echoes the word once the mix it wrote
+	 * above has the change in it. Until then the engine keeps the unit's value and doesn't look
+	 * at the mix's, which is older. A word that is not echoed (no window open) stays, over
+	 * engine restarts too, for the next window. */
+	_Atomic uint32_t unit[OFM_N_UNIT];
+	_Atomic uint32_t unit_ack[OFM_N_UNIT];
 };
+
+/* Is raw (a register value) one that control i of unit[] can have? */
+static inline int ofm_unit_valid(int i, uint32_t raw)
+{
+	if (i < OFM_UNIT_VOLUMES)
+		return (int16_t)raw >= -650 && (int16_t)raw <= 60;
+	return raw <= 1;
+}
 
 #endif

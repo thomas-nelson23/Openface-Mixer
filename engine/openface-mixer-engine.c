@@ -70,6 +70,7 @@
 #define HW_STABLE_TICKS  500 /* and counts as working again once it has stayed open for 10 s */
 #define HW_WATCH_TICKS   25  /* the meters count as watched for 500 ms after a GUI last read them */
 #define GLITCH_LOG_TICKS 250 /* audio glitches the engine saw are logged every 5 s at most */
+#define UNIT_SAVE_TICKS  50  /* a change made on the interface is saved once it has stood for 1 s */
 #define PW_SETTLE_TICKS   3  /* batch registry changes over 60 ms */
 #define PW_SETTLE_LIMIT  10  /* reconcile within 200 ms even during continuous graph changes */
 
@@ -224,6 +225,9 @@ struct data {
 	void *hw;
 	struct spa_source *hw_timer;
 	unsigned int hw_ticks;
+	/* ofm_shm.unit[] without what the GUI has taken in: as saved, and as last seen */
+	uint32_t unit_saved[OFM_N_UNIT], unit_seen[OFM_N_UNIT];
+	unsigned int unit_changed;   /* hw_ticks when that changed */
 	bool hw_need_full;    /* rewrite every node, e.g. after the device was reset */
 	unsigned int hw_fails;  /* times the device was lost since it last kept working */
 	unsigned int hw_opened; /* hw_ticks when it was opened */
@@ -354,6 +358,59 @@ static int capture_level_slot(const struct data *d, const char *name)
 	return -1;
 }
 
+/* Changes made on the interface that no window has taken into the mix yet are kept in
+ * unit-changes.conf ("control value" per line, see ofm_shm.unit[]), so they are still there after
+ * a restart of the computer, which clears the shared memory. The mix's own files are the GUI's. */
+static void unit_changes_load(struct data *d)
+{
+	char path[512];
+	int i, raw;
+	config_path(d, "unit-changes.conf", path, sizeof(path));
+	FILE *f = fopen(path, "re");
+	if (f == NULL)
+		return;
+	while (fscanf(f, "%d %d", &i, &raw) == 2)
+		if (i >= 0 && i < OFM_N_UNIT && ofm_unit_valid(i, (uint16_t)raw))
+			d->shm->unit[i] = 1u << 16 | (uint16_t)raw;
+	fclose(f);
+}
+
+static void unit_changes_save(struct data *d, bool now)
+{
+	uint32_t left[OFM_N_UNIT];
+	char path[512], tmp[520];
+	bool any = false;
+	for (int i = 0; i < OFM_N_UNIT; i++) {
+		uint32_t word = d->shm->unit[i];
+		left[i] = word == d->shm->unit_ack[i] ? 0 : word;
+		any |= left[i] != 0;
+	}
+	if (memcmp(left, d->unit_seen, sizeof(left)) != 0) {
+		memcpy(d->unit_seen, left, sizeof(left));
+		d->unit_changed = d->hw_ticks;
+	}
+	if (memcmp(left, d->unit_saved, sizeof(left)) == 0 ||
+	    (!now && d->hw_ticks - d->unit_changed < UNIT_SAVE_TICKS))
+		return;
+	memcpy(d->unit_saved, left, sizeof(left));
+	config_path(d, "unit-changes.conf", path, sizeof(path));
+	if (!any) {
+		unlink(path);
+		return;
+	}
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE *f = fopen(tmp, "we");
+	bool ok = f != NULL;
+	for (int i = 0; ok && i < OFM_N_UNIT; i++)
+		if (left[i])
+			ok = fprintf(f, "%d %d\n", i, (int16_t)left[i]) > 0;
+	if (f && fclose(f) != 0)
+		ok = false;
+	if (!ok || rename(tmp, path) < 0)
+		fprintf(stderr, "openface-mixer: could not save the changes made on the interface "
+			"to %s: %s\n", path, strerror(errno));
+}
+
 /* Returns 0, -EBUSY if another engine runs for the device, or another error < 0. */
 static int shm_setup(struct data *d)
 {
@@ -413,11 +470,14 @@ static int shm_setup(struct data *d)
 				"(playback n to output n)\n", path);
 		else
 			fprintf(stderr, "openface-mixer: loaded matrix from %s\n", path);
+		unit_changes_load(d);
 		s->n_src = N_SRC;
 		s->n_out = N_OUT;
 		s->version = OFM_SHM_VERSION;
 		s->magic = OFM_SHM_MAGIC;
 	}
+	/* not what any file holds: the first save brings it in line, or removes it */
+	memset(d->unit_saved, 0xff, sizeof(d->unit_saved));
 	s->engine_pid = (uint32_t)getpid();
 	s->exit_when_idle = 0;
 	return 0;
@@ -2316,6 +2376,7 @@ static void hw_tick(void *userdata, uint64_t expirations)
 	pthread_mutex_lock(&d->usb_lock);
 	hw_tick_locked(d);
 	pthread_mutex_unlock(&d->usb_lock);
+	unit_changes_save(d, false);
 	pw_tick(d);
 	check_exit(d);
 }
@@ -2423,6 +2484,7 @@ int main(int argc, char *argv[])
 	}
 	pw_loop_destroy_source(pw_main_loop_get_loop(d.loop), d.hw_timer);
 	d.be->destroy(d.hw);
+	unit_changes_save(&d, true);
 	d.shm->hw_levels = 0;
 	d.shm->hw_state = DFU_STATE_NO_DEVICE;
 	d.shm->engine_pid = 0;

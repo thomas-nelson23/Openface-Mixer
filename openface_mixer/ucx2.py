@@ -16,8 +16,10 @@ Channel layout (the same numbering for meters and the mixer):
   outputs  0-5 AN 1-6, 6-7 PH 7/8, 8-9 S/PDIF, 10-11 AES, 12-19 ADAT
   playback 0-19, named like the outputs
 """
+from . import control_room
 from . import fireface802 as ff802
 from . import fx as fxmod
+from .model import FADER_MAX_DB
 
 N_IN = N_OUT = 20
 N_ANALOG_IN = 8
@@ -27,6 +29,7 @@ PHONES_PAIRS = (3,)             # PH 7/8
 MIC_INPUTS = (0, 1)             # 48V, gain 0-75 dB
 LEVEL_INPUTS = (2, 3, 4, 5, 6, 7)   # reference level, gain 0-24 dB
 HIZ_INPUTS = (2, 3)
+VOL_OFF = -650                  # an output volume register: 0.1 dB, and off at its lowest
 AUTOSET_INPUTS = (0, 1, 2, 3)   # AN 1-4: Autoset lowers the gain before the input clips
 MIC_GAIN_MAX_DB, LINE_GAIN_MAX_DB = 75.0, 24.0
 OUT_CH = 20                     # register channel of output 0
@@ -121,6 +124,42 @@ def reg(ch, setting, value):
 
 def gain_max(c):
     return MIC_GAIN_MAX_DB if c in MIC_INPUTS else LINE_GAIN_MAX_DB
+
+
+def take_unit_changes(st, changes):
+    """Put changes made on the unit into the mix. changes: {slot: value} as in ofm_shm.unit[]
+    (engine/shm_layout.h), first each output pair's volume register, then Autoset of AN 1-4.
+    Returns whether the mix changed.
+
+    The volume the unit has is not always the pair's own level: Dim is part of it, and with
+    Speaker B on, the Speaker B pair plays at the Main Out level. A pair that is muted, or silent
+    because the other speakers play, keeps its level, and the unit goes back to silent."""
+    cr = control_room.control_room(st)
+    changed = False
+    for slot, raw in changes.items():
+        if slot >= N_OUT // 2:
+            c, on = slot - N_OUT // 2, bool(raw)
+            autoset = st["hw"]["in"]["autoset"]
+            pair = c // 2 * 2
+            for i in (pair, pair + 1) if st["stereo"]["in"][c // 2] else (c,):
+                changed |= autoset[i] != on
+                autoset[i] = on
+            continue
+        pair = slot
+        if control_room.has_speaker_b(st):
+            if pair == (cr["main"] if cr["speaker_b"] else cr["main_b"]):
+                continue
+            if pair == cr["main_b"]:
+                pair = cr["main"]
+        out = st["out"][pair]
+        if out["mute"]:
+            continue
+        tenths = raw - 0x10000 if raw & 0x8000 else raw
+        dim = cr["dim_db"] if cr["dim"] and pair == cr["main"] else 0
+        db = None if tenths <= VOL_OFF else min(FADER_MAX_DB, round(tenths / 10 - dim, 2))
+        changed |= out["gain"] != db
+        out["gain"] = db
+    return changed
 
 
 def usb_commands(s, st=None):

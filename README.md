@@ -468,6 +468,7 @@ protocols, channel mappings, and meters.
 | `~/.config/openface-mixer/channel-fx-presets.json` | Named EQ and Dynamics presets shared by supported interfaces |
 | `~/.config/openface-mixer/previous-mix.json` | The mix as it was before the last recall, import, reset or workspace load, for *Restore previous mix* (Digiface) |
 | `~/.config/openface-mixer/matrix.bin` | Flattened gain matrix that the engine loads at startup (Digiface) |
+| `~/.config/openface-mixer/ucx2/unit-changes.conf` | What was changed on a Fireface UCX II while no window was open; the next window puts it into the mix |
 | `~/.config/openface-mixer/sinks.conf` | Named duplex Desktop Audio devices and their hardware input/output mappings |
 | `~/.config/openface-mixer/ff802/` | The same files for the Fireface 802 (its clock, AES and channel settings are saved in its `state.json` and `matrix.bin`) |
 | `~/.config/openface-mixer/ff802usb/` | The same for the Fireface 802 over USB |
@@ -513,6 +514,8 @@ See [hardware status and unsupported interfaces](docs/HARDWARE.md#status-and-lim
   in software. Its documentation of the Class Compliant SysEx protocol and of the Fireface 802's
   registers (on its wiki, with contributions from its users) is what the 802's and UCX II's
   USB support is built on. None of its code is used here, and it does not support the Digiface.
+- [LinuxFace Mixer](https://github.com/kordax/LinuxFace-Mixer) by kordax, a fork of this project, showed
+  how to follow changes made on a UCX II without sending them back.
 - The [oscmix device mappings](https://github.com/huddx01/oscmix) by its contributors provided
   protocol details for the UFX, UFX II and UFX III. Apart from preliminary UFX FireWire testing,
   these mappings have not been verified on physical units with Openface Mixer.

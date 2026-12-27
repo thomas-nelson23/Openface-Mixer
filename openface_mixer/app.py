@@ -17,7 +17,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP_ID, APP_NAME
-from . import arc, babyface_pro, commands, config, control_room, fx, hdspe, osc_remote, recorder, sinks, tray
+from . import (
+    arc, babyface_pro, commands, config, control_room, fx, hdspe, osc_remote, recorder, sinks, tray,
+    ucx2,
+)
 from .channel_settings import ChannelSettings
 from .fx_panels import DynamicsPanel, EqPanel, FxUnitPanel, RoomEqPanel
 from .config import (
@@ -118,8 +121,11 @@ class MainWindow(QMainWindow):
         self._engine_timer = QTimer(self, timeout=self.poll_engine)
         self._hw_timer = QTimer(self, timeout=self.poll_hw)
         self._profile_timer = QTimer(self, timeout=self.poll_profile)
-        if dev.key == "babyfacepro":
-            self._panel_timer = QTimer(self, timeout=self.follow_panel)
+        # changes made on the interface itself, where the engine passes them on
+        self.follow_controls = {"babyfacepro": self.follow_panel,
+                                "ucx2": self.follow_ucx2}.get(dev.key)
+        if self.follow_controls:
+            self._panel_timer = QTimer(self, timeout=self.follow_controls)
 
         central = QWidget()
         outer = QHBoxLayout(central)
@@ -249,8 +255,8 @@ class MainWindow(QMainWindow):
         self.refresh_slots()
         self.ensure_engine()
         self.engine_status = self.engine.status()   # so the tray icon starts out right
-        if dev.key == "babyfacepro":
-            self.follow_panel()
+        if self.follow_controls:
+            self.follow_controls()
             self._panel_timer.start(40)  # the wheel also works while hidden in the tray
         self.push_matrix()
         self.apply_remote_settings()    # also starts the polls a hidden window needs
@@ -3047,6 +3053,19 @@ class MainWindow(QMainWindow):
         else:
             self.engine.ack_panel(pending)
 
+    def follow_ucx2(self):
+        pending = self.engine.unit_changes()
+        if not pending:
+            return
+        if ucx2.take_unit_changes(self.st, {i: word & 0xffff for i, word in pending.items()}):
+            self.sync_strips()
+            self.refresh_settings_buttons()
+            for popup in self.findChildren(ChannelSettings):
+                popup.refresh_autoset()
+        # also without a change: the engine then takes the mix's value for the unit's again
+        self.push_matrix()
+        self.engine.ack_unit(pending)
+
     def follow_unit(self, status):
         """A FireWire Fireface's configuration is write only and holds the clock source. Until
         the user changes a setting here, show what the unit reports and write nothing (the
@@ -3172,7 +3191,7 @@ class MainWindow(QMainWindow):
         self.mackie.stop()
         if self._scale_reopen:
             self._scale_prepared = True
-            if self.dev.key == "babyfacepro":
+            if self.follow_controls:
                 self._panel_timer.stop()
             for timer in (self._save_timer, self._start_timer, self._meter_timer,
                           self._engine_timer, self._hw_timer, self._profile_timer):

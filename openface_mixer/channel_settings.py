@@ -51,6 +51,7 @@ class ChannelSettings(QFrame):
         self.kind = kind
         self.channels = channels
         self.input_mix = input_mix
+        self.autoset = None             # the UCX II's check box and the inputs it is for
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(12), px(10), px(12), px(12))
         lay.setSpacing(px(8))
@@ -295,7 +296,8 @@ class ChannelSettings(QFrame):
             auto = [ucx2.AUTOSET_INPUTS.index(c) for c in channels if c in ucx2.AUTOSET_INPUTS]
             if auto:
                 row = self._check(grid, row, "Autoset", part["autoset"], auto)
-                grid.itemAtPosition(row - 1, 0).widget().setToolTip(
+                self.autoset = grid.itemAtPosition(row - 1, 0).widget(), auto
+                self.autoset[0].setToolTip(
                     "Lowers the gain automatically before the input clips")
         else:
             analog = [c for c in channels if c < ucx2.N_LINE_OUT + 2]
@@ -392,6 +394,14 @@ class ChannelSettings(QFrame):
                           proto.OUT_LEVELS if c < proto.N_LINE_OUT else proto.PHONES_LEVELS)
                 row = self._combo(grid, row, f"{proto.chan_label('out', c)} level",
                                   levels, part["level"], [c])
+
+    def refresh_autoset(self):
+        """Autoset was switched on the unit."""
+        if self.autoset:
+            box, inputs = self.autoset
+            box.blockSignals(True)
+            box.setChecked(any(self.s["in"]["autoset"][i] for i in inputs))
+            box.blockSignals(False)
 
     def _set_key(self, key, v):
         self.s[key] = v

@@ -407,8 +407,10 @@ Checked on a unit (firmware 36, issue #90), which showed that:
   engine waits for that register, for 5 s at most, and reads the clock source back from the same
   dump. For the other models the last register isn't known: there the dump counts as over once no
   register has been reported for 0.5 s.
-- Until that check is done, a change made on the unit to a setting Openface Mixer has just sent is
-  set back: for about 2 s with the window open, up to 4 s with the engine alone.
+- The unit reports its volume knob and Autoset by itself while a program keeps it alive (cupakm).
+  Openface Mixer follows both ([below](#changes-made-on-the-ucx-ii)). Any other setting changed on
+  the unit within the check, about 2 s after Openface Mixer sent it with the window open and up to
+  4 s with the engine alone, is set back; after that it stays until it is sent again.
 - Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
   each a 15-bit two's complement number. `0x4000` is therefore −0.5, and `0xf000` is unity with
   the phase inverted.
@@ -424,6 +426,32 @@ Checked on a unit (firmware 36, issue #90), which showed that:
   7.5 dB off the loud left side and nothing off the quiet right one; with it on, 7.5 dB off both
   (measured by cupakm). Openface Mixer's outputs are always pairs, so it sets the flag on every
   output, before the other settings.
+
+### Changes made on the UCX II
+
+The last change wins, whether it was made on the unit or in the app. The engine keeps what the unit
+has apart from what the mix asks for, so taking over a change sends nothing back (the idea is from
+kordax's [LinuxFace Mixer](https://github.com/kordax/LinuxFace-Mixer)). It passes the output volume
+or Autoset on in shared memory (`unit[]`), where the latest value of each control waits until the
+window has put it into the mix and says so (`unit_ack[]`). With no window, the engine goes on using
+the waiting value and saves it in `unit-changes.conf`, for after a restart of the computer.
+
+The unit's reports look the same for a turned knob, a line of a register dump and an answer to
+something the app sent. The rules that tell them apart are in `engine/fireface_usb.h`. In short:
+
+- Nothing counts as a change before the saved mix has gone out, so connecting never puts the
+  unit's old values into the mix.
+- A control's first report in a dump is the dump's own; a second one is a change.
+- Where the check finds a difference, a setting not yet known to have arrived was lost and is sent
+  again. One that had arrived was changed on the unit.
+- A report within 0.3 s of a send counts only once that time is over, and not if it repeats a value
+  sent just before.
+
+An output that is muted or off in the app stays silent while the window is closed, also when its
+volume is turned up on the unit. With the window open, a fader that was off follows the knob, and a
+muted output is set back to off. All of this is checked against a simulated unit only. Whether a
+real one also reports what a program writes, and both sides of an output pair, is not known; both
+cases are handled.
 
 ## Fireface UFX and UFX II over USB
 

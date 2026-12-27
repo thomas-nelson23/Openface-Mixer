@@ -69,6 +69,9 @@ struct ffusb_model {
 	uint16_t mixer_in_base, mixer_play_base, mixer_stride;
 	bool mixer_v2;         /* UFX II/III/+: signed dB/10 plus channel and parameter flags */
 	bool mixer_ufxplus;    /* UFX+: volume parameter uses bit 14 clear */
+	/* Follow the output volumes and Autoset when they are changed on the unit; autoset_reg is
+	 * input 1's, 0x40 to the next. 0: the app's settings are the only ones. */
+	uint16_t autoset_reg;
 };
 extern const struct ffusb_model ff802usb_model, ucx2usb_model, ufxusb_model, ufx2usb_model,
 	ufx3usb_model, ufxplususb_model;
@@ -97,6 +100,8 @@ struct ff802usb_info {
 	uint8_t *reg_seen;
 	unsigned int reg_packets;  /* messages with register reports */
 	bool dump_ended;           /* model.dump_end was reported since this was last cleared */
+	void (*reported)(void *h, unsigned int reg, uint16_t val);   /* each of them, if set */
+	void *h;
 };
 #define FFUSB_N_REGS 0x8000
 
@@ -158,6 +163,27 @@ extern struct ffusb_port ffusb_port;
 #define FFUSB_DUMP_TIMEOUT_MS 5000
 #define FFUSB_VERIFY_ROUNDS 3
 extern bool ffusb_auto_verify;          /* tests switch the timed check off */
+
+/* Changes made on the unit (issue #90): the last change wins, whether it was made on the unit or
+ * in the app. A UCX II reports its volume knob and Autoset by itself while the keep-alives run.
+ * What the backend has sent (sent_*) stands for what the unit has, apart from what the mix in
+ * shared memory asks for: a report updates the first and is passed on in ofm_shm.unit[], and
+ * nothing is sent back. This separation comes from kordax's LinuxFace Mixer (MIT,
+ * github.com/kordax/LinuxFace-Mixer), which does it for all registers and without the resend.
+ *
+ * A report is not always a change made on the unit, so it is not taken as one when
+ *  - nothing has been sent for that control yet: at connect the saved mix goes to the unit, and
+ *    not the unit's old values into the mix;
+ *  - the app's newer value is still waiting to be sent;
+ *  - it is the control's first report in a dump, which is only the dump's own line for it. A
+ *    second one is a change. If the check finds a difference in a setting that had been found
+ *    to have arrived, and that wasn't sent again since, that is a change too, whose own report
+ *    was lost; in one that hadn't, the setting was lost, and it goes again;
+ *  - it came within FFUSB_CROSS_MS of sending that control and says what the control had just
+ *    before (any step of a fader being dragged): a report that crossed the new setting. Any other
+ *    report in that time counts once the time is over, if no later one took it back. */
+#define FFUSB_CROSS_MS      300
+
 /* Exposed for tests: ask for the dump now (0 or -errno); compare with what the unit has
  * reported (returns how many settings will go again); hand the backend a SysEx from the unit. */
 int ffusb_verify_start(void *h);

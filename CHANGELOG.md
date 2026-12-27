@@ -16,7 +16,13 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   again whatever didn't arrive; the mixer gains, which it can't read back, are sent a second
   time (#90, thanks to cupakm). It waits until the interface has reported everything, up to 5
   seconds. If you change something on the interface within 2 to 4 seconds after Openface set it,
-  Openface sets it back.
+  Openface sets it back (except the output levels and Autoset of the UCX II, see below).
+- **Fireface UCX II: what you change on the unit stays.** Turn the volume knob or switch Autoset on
+  the unit, and Openface takes it over: the fader follows, and the change is saved with the mix.
+  The last change wins, wherever you made it. With the window closed the engine keeps the change,
+  over a restart of the computer too, until you open the window again. Connecting still sends your
+  saved mix to the unit, never the other way round. An output that is muted in Openface stays
+  muted. Tested without a unit so far. (#90; built on an idea from kordax's fork, LinuxFace Mixer)
 - **Fireface UCX II, after a test on a real unit** (#90, thanks to cupakm):
   - Settings no longer get lost at connect. They were sent faster than the unit takes them, so an
     output could stay muted or keep its old volume. The Fireface 802 over USB and the UFX models

@@ -37,9 +37,10 @@ class SharedMemoryTest(unittest.TestCase):
                           engine.OFF_PEAK_OUT, engine.OFF_DEV_CONFIG, engine.OFF_DEV_CMD,
                           engine.OFF_RMS_SRC, engine.OFF_RMS_OUT, engine.OFF_OVER_SRC,
                           engine.OFF_OVER_OUT, engine.OFF_PW, engine.OFF_CAPTURE_GAIN,
-                          engine.OFF_DESKTOP_LINKS, engine.OFF_PANEL, engine.OFF_PANEL_ACK, engine.SHM_SIZE),
+                          engine.OFF_DESKTOP_LINKS, engine.OFF_PANEL, engine.OFF_PANEL_ACK, engine.OFF_UNIT,
+                          engine.OFF_UNIT_ACK, engine.SHM_SIZE),
                          (64, 70752, 71128, 71880, 72256, 72260, 88644, 89396, 89772, 90524,
-                          90900, 90916, 91668, 91700, 91772, 91844))
+                          90900, 90916, 91668, 91700, 91772, 91844, 91900, 91956))
         # the meter extras, in this order after the command slots
         self.assertEqual(re.findall(r"^\tfloat (\w+)\[", LAYOUT, re.M)[-4:],
                          ["rms_src", "rms_out", "over_src", "over_out"])
@@ -66,6 +67,17 @@ class SharedMemoryTest(unittest.TestCase):
         # nothing else in the header is the GUI's to write
         self.assertEqual(e.header()[:engine.HDR_GUI_HEARTBEAT],
                          (engine.SHM_MAGIC, engine.SHM_VERSION) + (0,) * 11)
+
+    def test_unit_changes_stay_until_acknowledged(self):
+        e = self.segment()
+        self.assertEqual(e.unit_changes(), {})
+        struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 2, 0x1ff85)
+        struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 13, 0x10001)
+        seen = e.unit_changes()                 # without a running engine too
+        self.assertEqual(seen, {2: 0x1ff85, 13: 0x10001})
+        struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 2, 0x2ff80)    # turned once more
+        e.ack_unit(seen)
+        self.assertEqual(e.unit_changes(), {2: 0x2ff80})
 
     def test_panel_edits_are_per_control(self):
         from array import array

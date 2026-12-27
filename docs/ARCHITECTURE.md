@@ -291,7 +291,10 @@ app.MainWindow
 1. A widget emits a signal (for example `Fader.changed`).
 2. `MainWindow` updates `self.st` and applies group follow, then calls `push_matrix()`.
 3. `push_matrix()` recomputes the matrix, writes it to shared memory, and schedules a debounced
-   save of `state.json` and `matrix.bin`.
+   save of `state.json` and `matrix.bin`. On the UCX II the way also goes back: every 40 ms
+   `follow_ucx2()` takes what was changed on the unit from shared memory into `self.st`, pushes the
+   matrix and then acknowledges the change, from when on the engine goes by the matrix again
+   (docs/HARDWARE.md, *Changes made on the UCX II*).
 4. Timers poll the meters (30 Hz), engine status (2 Hz), ALSA controls (1 Hz) and the
    PipeWire profile (every 3 s) while the window is shown (`MainWindow.pace_timers`). Hidden
    in the background, only the engine status is polled, every 2 s: the ARC and the network
