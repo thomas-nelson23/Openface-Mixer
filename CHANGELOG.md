@@ -36,6 +36,10 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
     causes false "settings still differ" messages in the log.
   - Each batch of settings starts with a harmless keep-alive, because the unit now and then drops
     the first message of a batch. Also for the 802 and the UFX models over USB.
+- **The low cut curve has the right slope** at 6 and 18 dB/oct; it was drawn as 12 and 24. Only the
+  drawing was wrong, not the sound. (Found in kordax's fork, LinuxFace Mixer.)
+- **The Digiface's audio profile is found on systems that aren't in English.** (Found in kordax's
+  fork, LinuxFace Mixer.)
 - **After an update the engine uses the new version's settings right away,** even before the
   window is opened: the installer writes each saved mix's engine files again.
 - **No loud first start.** On every interface except the Digiface USB, a new mix starts with all

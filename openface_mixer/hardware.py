@@ -139,12 +139,10 @@ def parse_amixer_contents(out):
 
 def pw_digiface_card():
     """Returns (pulse card name, active profile, whether an input node exists)."""
-    try:
-        out = subprocess.run(["pactl", "list", "cards"], capture_output=True, text=True,
-                             timeout=3).stdout
-        srcs = subprocess.run(["pactl", "list", "sources", "short"], capture_output=True,
-                              text=True, timeout=3).stdout
-    except (OSError, subprocess.TimeoutExpired):
+    # through run(), for its LC_ALL=C: pactl translates "Name:" and "Active Profile:"
+    out, _why = run(["pactl", "list", "cards"], timeout=3)
+    srcs, _why = run(["pactl", "list", "sources", "short"], timeout=3)
+    if out is None or srcs is None:
         return None, None, False
     name = profile = None
     for block in out.split("\nCard #"):

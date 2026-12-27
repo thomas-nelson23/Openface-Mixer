@@ -343,6 +343,18 @@ class StatusTest(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["timeout"], 2)
             self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
 
+    def test_the_digiface_card_is_read_in_english(self):
+        # pactl translates "Name:" and "Active Profile:", which are what is looked for
+        cards = ("Card #41\n\tName: alsa_card.usb-RME_Digiface_USB-00\n"
+                 "\tActive Profile: pro-audio\n")
+        with mock.patch.object(hardware.subprocess, "run", side_effect=lambda cmd, **_kw:
+                               subprocess.CompletedProcess(cmd, 0, cards, "")) as run:
+            name, profile, _inputs = hardware.pw_digiface_card()
+        self.assertEqual((name, profile), ("alsa_card.usb-RME_Digiface_USB-00", "pro-audio"))
+        self.assertEqual([c.kwargs["env"]["LC_ALL"] for c in run.call_args_list], ["C", "C"])
+        with mock.patch.object(hardware.subprocess, "run", side_effect=FileNotFoundError()):
+            self.assertEqual(hardware.pw_digiface_card(), (None, None, False))
+
     def test_read_says_why(self):
         hw = hardware.Hardware(RAYDAT.card)
         with mock.patch.object(Path, "read_text", return_value=CARDS), \

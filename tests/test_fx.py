@@ -377,6 +377,13 @@ class CurveTest(unittest.TestCase):
         self.assertLess(low, -40)
         self.assertGreater(high, -0.5)
 
+    def test_low_cut_slopes(self):
+        ch = fx.default_channel(fx.MODELS["ucx2"])
+        for slope in range(4):
+            ch.update(lc=True, lc_freq=400, lc_slope=slope)
+            lower, upper = fx.response(fx.eq_filters(ch, fx.MODELS["ucx2"]), [20, 40])
+            self.assertAlmostEqual(upper - lower, 6 * (slope + 1), delta=0.3)
+
     def test_compressor(self):
         ch = fx.default_channel(fx.MODELS["ucx2"])
         ch.update(dyn_cthr=-20.0, dyn_cratio=4.0, dyn_gain=3.0)

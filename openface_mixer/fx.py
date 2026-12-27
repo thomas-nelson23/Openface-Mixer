@@ -679,8 +679,12 @@ def paste_channel(fx, kind, channels, data, m):
 
 # ------------------------------------------------------------------ curves
 def _biquad(kind, f0, gain_db, q, rate=48000.0):
-    """RBJ cookbook coefficients (b0, b1, b2, a0, a1, a2)."""
+    """RBJ cookbook coefficients (b0, b1, b2, a0, a1, a2); "highpass1" is a first-order (6 dB/oct)
+    high pass, which has no Q."""
     w0 = 2 * math.pi * min(f0, rate * 0.49) / rate
+    if kind == "highpass1":
+        k = math.tan(w0 / 2)
+        return (1.0, -1.0, 0.0, 1 + k, k - 1, 0.0)
     cw, sw = math.cos(w0), math.sin(w0)
     a = 10 ** (gain_db / 40)
     alpha = sw / (2 * max(q, 0.05))
@@ -718,12 +722,12 @@ def eq_filters(ch, m):
     """The channel's active filters as biquads, for the response curve."""
     filters = []
     if ch["lc"]:
-        # 6 dB/oct per order: a first-order-like slope drawn as cascaded 2nd-order sections
+        # 6 dB/oct per order: second-order sections of 12 dB/oct, and a first-order one if odd
         order = ch["lc_slope"] + 1
         for _ in range(order // 2):
             filters.append(_biquad("highpass", ch["lc_freq"], 0, 0.707))
         if order % 2:
-            filters.append(_biquad("highpass", ch["lc_freq"], 0, 0.5))
+            filters.append(_biquad("highpass1", ch["lc_freq"], 0, 0))
     if ch["eq"]:
         types1, types3 = m.eq_types
         bands = ((types1[min(ch["eq_t1"], len(types1) - 1)], 1), ("Peak", 2),
