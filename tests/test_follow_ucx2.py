@@ -15,6 +15,7 @@ class RealEngine(engine.Engine):
     """With its own shared-memory methods, which WindowCase replaces in the class."""
     attach = engine.Engine.attach
     write_matrix = engine.Engine.write_matrix
+    write_device = engine.Engine.write_device
 
 
 def raw(db):
@@ -145,6 +146,41 @@ class WindowTest(WindowCase):
         self.assertEqual(popup.findChild(QDoubleSpinBox).value(), 12.3)
         self.assertTrue(w._save_timer.isActive())
         self.assertTrue(w._panel_timer.isActive())
+
+    def test_a_newer_edit_in_the_app_wins(self):
+        w, e = self.w, self.segment()
+        w.st["stereo"]["in"][0] = False
+        w.st["hw"]["in"]["gain"][0] = 30.0
+        for pair in (1, 2, 3):
+            w.st["out"][pair].update(gain=0.0, mute=False)
+        with patch.object(w, "engine", e), \
+                patch.object(e, "write_capture_gain", lambda *_a: None):
+            w.push_matrix()
+            for slot, value in ((1, raw(-20)), (2, raw(-30)), (14, 250), (15, 100)):
+                struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * slot, 0x10000 | value)
+            # before the window has seen them, the user moves one of the faders and one gain
+            w.st["out"][1]["gain"] = -5.0
+            w.st["hw"]["in"]["gain"][0] = 40.0
+            w.push_matrix()
+            self.assertEqual(set(e.unit_changes()), {2, 15})
+            w.follow_ucx2()
+            self.assertEqual(e.unit_changes(), {})
+            self.assertEqual([w.st["out"][p]["gain"] for p in (1, 2)], [-5.0, -30.0])
+            self.assertEqual(w.st["hw"]["in"]["gain"][:2], [40.0, 10.0])
+
+            # a second turn while the first is taken in is newer and stays for the next look
+            struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 3, 0x10000 | raw(-7))
+            write = e.write_matrix
+
+            def turned_again(*args, **kw):
+                struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 3, 0x20000 | raw(-8))
+                write(*args, **kw)
+
+            with patch.object(e, "write_matrix", side_effect=turned_again):
+                w.follow_ucx2()
+            self.assertEqual(e.unit_changes(), {3: 0x20000 | raw(-8)})
+            w.follow_ucx2()
+            self.assertEqual(w.st["out"][3]["gain"], -8)
 
 
 if __name__ == "__main__":

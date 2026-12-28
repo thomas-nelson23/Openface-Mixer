@@ -2641,7 +2641,11 @@ class MainWindow(QMainWindow):
         self.replace_mix(mix, "Mix reset to default")
 
     # ------------------------------------------------------------------ engine sync and saving
-    def push_matrix(self, *, panel=None):
+    def push_matrix(self, *, panel=None, follow=False):
+        """panel, follow: this takes in changes made on the interface (see Engine.write_matrix)."""
+        extra = {} if panel is None else {"panel": panel}
+        if follow:
+            extra["follow"] = True
         self.remember_send_levels()
         if self.dev.key in UFX_INPUT_DEVICES:
             self.refresh_global_fx_buttons()
@@ -2656,11 +2660,9 @@ class MainWindow(QMainWindow):
             playback_width=self.dev.key in UFX_INPUT_DEVICES),
                                               compute_out_gains(self.st), cue=self.cue)
         self.dev.finish_gains(self.st, gains)
-        if panel is None:
-            self.engine.write_matrix(gains, out_gains)
-        else:
-            self.engine.write_matrix(gains, out_gains, panel=panel)
-        self.engine.write_device(device_block(self.st, self.dev))
+        self.engine.write_matrix(gains, out_gains, **extra)
+        self.engine.write_device(device_block(self.st, self.dev),
+                                 **({"follow": True} if follow else {}))
         if self.dev.family == "hdspe":
             self._limited = hdspe.limited(gains, out_gains, N_SRC)
             self.show_limited()
@@ -2999,6 +3001,8 @@ class MainWindow(QMainWindow):
             self._engine_due = 0.0
             self.pace_timers()
         if s is not None and not self._engine_up:
+            if self.follow_controls:
+                self.follow_controls()  # first what was changed on the interface meanwhile
             self.push_matrix()          # a (re)started engine: the mix as it is now
             self.sync_capture_gains()
         self._engine_up = s is not None
@@ -3063,7 +3067,7 @@ class MainWindow(QMainWindow):
             for popup in self.findChildren(ChannelSettings):
                 popup.refresh_from_unit()
         # also without a change: the engine then takes the mix's value for the unit's again
-        self.push_matrix()
+        self.push_matrix(follow=True)
         self.engine.ack_unit(pending)
 
     def follow_unit(self, status):

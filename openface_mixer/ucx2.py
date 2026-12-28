@@ -126,6 +126,12 @@ def gain_max(c):
     return MIC_GAIN_MAX_DB if c in MIC_INPUTS else LINE_GAIN_MAX_DB
 
 
+def unit_register(slot):
+    """The register behind a slot of ofm_shm.unit[] past the volumes: Autoset, then the gain."""
+    is_gain, c = divmod(slot - N_OUT // 2, len(AUTOSET_INPUTS))
+    return c << 6 | (IN_GAIN if is_gain else IN_AUTOSET)
+
+
 def take_unit_changes(st, changes):
     """Put changes made on the unit into the mix. changes: {slot: value} as in ofm_shm.unit[]
     (engine/shm_layout.h), first each output pair's volume register, then Autoset and then
