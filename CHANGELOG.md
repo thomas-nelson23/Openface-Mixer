@@ -7,6 +7,7 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 - **Packages for Debian, Ubuntu and Mint:** releases come with `.deb` files, for Debian 13 and
   Ubuntu 25.04 or newer, and for Ubuntu 24.04 and Mint 22. No compiling and no PySide6 from pip.
+  A copy from the one-line installer is replaced, and your mixes stay.
   **Updates** in the settings says when there is a newer release and opens its download page. See
   [which one to take](docs/INSTALL.md#debian-ubuntu-and-mint-packages). Based on the package
   builder of kordax's LinuxFace Mixer; thank you.

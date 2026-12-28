@@ -35,9 +35,11 @@ sudo apt install ./openface-mixer_VERSION_amd64.deb
 apt adds what it needs, and there is nothing to compile. On Debian 12 and other older releases,
 use the quick install above.
 
-If you installed with the quick install or `make install` before, run `make uninstall` in that
-folder first (`~/.local/src/Openface-Mixer` for the quick install), or that copy is used instead
-of the package. Mixes and presets stay.
+If you installed with the quick install or `make install` before, close the Openface Mixer window
+and install the package: it takes over from that copy and removes it from your home folder. Mixes,
+presets and settings stay, and the engines go on with the package's version. The downloaded source
+(`~/.local/src/Openface-Mixer` for the quick install) stays too; delete it if you don't need it.
+Someone who wasn't logged in at the time runs `make uninstall` in that folder themselves.
 
 **Updates** in the settings tells you when there is a newer release and opens its download page.
 Install the new `.deb` over the old one; the engines restart with the new version. Remove it with

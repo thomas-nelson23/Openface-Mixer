@@ -3,22 +3,30 @@ set -e
 
 if [ "$1" = configure ]; then
     py3compile -p openface-mixer /usr/share/openface-mixer
+    # the one-line installer's copies of the udev rules would hide this package's from now on
+    for rule in /usr/lib/udev/rules.d/70-rme-digiface.rules \
+            /usr/lib/udev/rules.d/70-rme-babyface-pro.rules \
+            /usr/lib/udev/rules.d/70-rme-fireface.rules; do
+        if cmp -s "$rule" "/etc/udev/rules.d/${rule##*/}"; then
+            rm -f "/etc/udev/rules.d/${rule##*/}"
+        fi
+    done
     # let the logged-in user open an interface that is already connected
     if [ -S /run/udev/control ]; then
         udevadm control --reload || true
         udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 || true
         udevadm trigger --subsystem-match=firewire || true
     fi
-    # an upgrade: the engines that run are still the old version's
-    if [ -n "$2" ] && [ -d /run/systemd/system ]; then
+    if [ -d /run/systemd/system ]; then
         for dir in /run/user/*; do
             [ -S "$dir/systemd/private" ] || continue
             systemd-run --user --machine="${dir##*/}@" --quiet --collect --wait \
-                /usr/lib/openface-mixer/after-upgrade || true
+                /usr/lib/openface-mixer/user-setup || true
         done
     fi
+    # someone who isn't logged in, or a copy outside the home folder's usual place
     for home in /home/*; do
-        if [ -e "$home/.local/share/openface-mixer/install-source" ]; then
+        if [ -d "$home/.local/share/openface-mixer/openface_mixer" ]; then
             echo "Openface Mixer: $home has a copy installed from source, which is used instead of"
             echo "this package. To remove it (saved mixes stay), run 'make uninstall' in its folder."
         fi

@@ -65,7 +65,7 @@ export CFLAGS LDFLAGS
 DESTDIR="$root" PREFIX=/usr OPENFACE_PKG=none ./scripts/install.sh
 strip --strip-unneeded "$root"/usr/bin/openface-mixer-{engine,recorder}
 echo deb > "$root/usr/share/openface-mixer/install-source"      # see updater.py
-install -Dm755 packaging/deb/after-upgrade "$root$QT_LIB/after-upgrade"
+install -Dm755 -t "$root$QT_LIB" packaging/deb/user-setup scripts/uninstall.sh
 
 # --- the parts of PySide6 the app uses, and the Qt libraries those need
 binaries=("$root"/usr/bin/openface-mixer-{engine,recorder})
