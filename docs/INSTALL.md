@@ -37,7 +37,8 @@ use the quick install above.
 
 If you installed with the quick install or `make install` before, close the Openface Mixer window
 and install the package: it takes over from that copy and removes it from your home folder. Mixes,
-presets and settings stay, and the engines go on with the package's version. The downloaded source
+presets and settings stay, and the engines go on with the package's version. A keyboard shortcut
+you made with the full path `~/.local/bin/openface-mixer` needs just `openface-mixer` now. The downloaded source
 (`~/.local/src/Openface-Mixer` for the quick install) stays too; delete it if you don't need it.
 Someone who wasn't logged in at the time runs `make uninstall` in that folder themselves.
 

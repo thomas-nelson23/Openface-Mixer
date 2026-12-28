@@ -167,6 +167,42 @@ class InstallTest(ScriptTest):
         self.assertFalse([c for c in calls if c.startswith("sudo")])
         self.assertEqual("sudo rm" in out, bool(rules))      # they are root's: it says how
 
+    def test_the_deb_takes_over_from_a_user_install(self):
+        """packaging/deb/user-setup, which the .deb runs as each logged-in user: the copy in the
+        home folder goes, its engines go on, and the mixes and login entries stay."""
+        if any(Path("/etc/udev/rules.d").glob("70-rme-*")) and os.access("/etc/udev/rules.d",
+                                                                         os.W_OK):
+            self.skipTest("uninstall.sh would remove this machine's udev rules")
+        lib = self.tmp / "lib"
+        lib.mkdir()
+        for script in ("packaging/deb/user-setup", "scripts/uninstall.sh"):
+            shutil.copy(REPO / script, lib)
+        self.run_script("install.sh")
+        mix = self.config / "openface-mixer" / "state.json"
+        mix.parent.mkdir()
+        mix.write_text('{"mine": 1}')
+        login = self.config / "autostart" / "openface-mixer-ff802.desktop"
+        login.parent.mkdir()
+        login.write_text(f"[Desktop Entry]\nExec={self.home}/.local/bin/openface-mixer --background\n")
+        wants = self.config / "systemd" / "user" / "default.target.wants"
+        wants.mkdir()
+        for unit in (DIGIFACE, FF802):
+            (wants / unit).symlink_to(f"../{unit}")
+        self.set_units(enabled=(DIGIFACE, FF802), running=(FF802,))
+        _, calls = self.run_script(lib / "user-setup")
+        self.assertEqual([f for f in self.files(self.home) if not f.startswith(".cache")],
+                         [".config/autostart/openface-mixer-ff802.desktop",
+                          ".config/openface-mixer/state.json"])
+        self.assertEqual(mix.read_text(), '{"mine": 1}')
+        self.assertIn("Exec=/usr/bin/openface-mixer --background", login.read_text())
+        self.assertIn(f"systemctl --user enable {DIGIFACE} {FF802}", calls)
+        self.assertIn(f"systemctl --user start {FF802}", calls)
+        # an upgrade of the package: nothing of the user's is touched, running engines restart
+        _, calls = self.run_script(lib / "user-setup")
+        self.assertEqual(calls, ["systemctl --user daemon-reload",
+                                 "systemctl --user try-restart openface-mixer-engine*"])
+        self.assertTrue(login.exists() and mix.exists())
+
     def test_update_keeps_a_digiface_users_engine(self):
         """Enabled before, a Digiface mix saved: it stays enabled and is restarted once, with
         the Digiface plugged in or not."""
