@@ -959,7 +959,7 @@ static void remove_conf(void)
 static void check_unit_changes(struct ofm_shm *s)
 {
 	static struct data d, next;
-	char path[512], matrix[512], name[64], key[sizeof(fake_key)];
+	char path[512], blocked[520], matrix[512], name[64];
 	struct stat st;
 
 	engine_init(&d, s);
@@ -975,12 +975,21 @@ static void check_unit_changes(struct ofm_shm *s)
 	s->unit[4] = s->unit_ack[4] = 5u << 16 | 10;    /* this one the window has */
 	unit_changes_save(&d, false);
 	check("not while it is still being turned", stat(path, &st) < 0, 1);
+	/* a folder in the way of the new file: saving fails, and works once that is gone */
+	snprintf(blocked, sizeof(blocked), "%s.tmp", path);
+	mkdir(blocked, 0700);
 	d.hw_ticks += UNIT_SAVE_TICKS;
+	unit_changes_save(&d, false);
+	check("could not be saved", stat(path, &st) < 0, 1);
+	rmdir(blocked);
+	d.hw_ticks += UNIT_SAVE_TICKS;
+	unit_changes_save(&d, false);
+	check("not tried again at once", stat(path, &st) < 0, 1);
+	d.hw_ticks += UNIT_RETRY_TICKS;
 	unit_changes_save(&d, false);
 	check("saved once it stands", stat(path, &st), 0);
 
 	/* a new segment: with a saved mix, the changes come on top of it */
-	memcpy(key, fake_key, sizeof(key));
 	next.be = &fake_backend;
 	config_path(&d, "matrix.bin", matrix, sizeof(matrix));
 	FILE *f = fopen(path, "a");

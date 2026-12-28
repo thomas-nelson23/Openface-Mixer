@@ -71,6 +71,7 @@
 #define HW_WATCH_TICKS   25  /* the meters count as watched for 500 ms after a GUI last read them */
 #define GLITCH_LOG_TICKS 250 /* audio glitches the engine saw are logged every 5 s at most */
 #define UNIT_SAVE_TICKS  50  /* a change made on the interface is saved once it has stood for 1 s */
+#define UNIT_RETRY_TICKS 500 /* and if that failed, tried again every 10 s */
 #define PW_SETTLE_TICKS   3  /* batch registry changes over 60 ms */
 #define PW_SETTLE_LIMIT  10  /* reconcile within 200 ms even during continuous graph changes */
 
@@ -227,7 +228,8 @@ struct data {
 	unsigned int hw_ticks;
 	/* ofm_shm.unit[] without what the GUI has taken in: as saved, and as last seen */
 	uint32_t unit_saved[OFM_N_UNIT], unit_seen[OFM_N_UNIT];
-	unsigned int unit_changed;   /* hw_ticks when that changed */
+	unsigned int unit_changed;   /* hw_ticks when that changed, or when saving it failed */
+	bool unit_save_failed;
 	bool hw_need_full;    /* rewrite every node, e.g. after the device was reset */
 	unsigned int hw_fails;  /* times the device was lost since it last kept working */
 	unsigned int hw_opened; /* hw_ticks when it was opened */
@@ -390,25 +392,33 @@ static void unit_changes_save(struct data *d, bool now)
 		d->unit_changed = d->hw_ticks;
 	}
 	if (memcmp(left, d->unit_saved, sizeof(left)) == 0 ||
-	    (!now && d->hw_ticks - d->unit_changed < UNIT_SAVE_TICKS))
+	    (!now && d->hw_ticks - d->unit_changed <
+		     (d->unit_save_failed ? UNIT_RETRY_TICKS : UNIT_SAVE_TICKS)))
 		return;
-	memcpy(d->unit_saved, left, sizeof(left));
 	config_path(d, "unit-changes.conf", path, sizeof(path));
-	if (!any) {
-		unlink(path);
-		return;
+	bool ok;
+	if (any) {
+		snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+		FILE *f = fopen(tmp, "we");
+		ok = f != NULL;
+		for (int i = 0; ok && i < OFM_N_UNIT; i++)
+			if (left[i])
+				ok = fprintf(f, "%d %d\n", i, (int16_t)left[i]) > 0;
+		if (f && fclose(f) != 0)
+			ok = false;
+		ok = ok && rename(tmp, path) == 0;
+	} else {
+		ok = unlink(path) == 0 || errno == ENOENT;
 	}
-	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-	FILE *f = fopen(tmp, "we");
-	bool ok = f != NULL;
-	for (int i = 0; ok && i < OFM_N_UNIT; i++)
-		if (left[i])
-			ok = fprintf(f, "%d %d\n", i, (int16_t)left[i]) > 0;
-	if (f && fclose(f) != 0)
-		ok = false;
-	if (!ok || rename(tmp, path) < 0)
-		fprintf(stderr, "openface-mixer: could not save the changes made on the interface "
-			"to %s: %s\n", path, strerror(errno));
+	if (ok) {
+		memcpy(d->unit_saved, left, sizeof(left));
+	} else {
+		if (!d->unit_save_failed)
+			fprintf(stderr, "openface-mixer: could not save the changes made on the "
+				"interface to %s: %s; trying again every 10 s\n", path, strerror(errno));
+		d->unit_changed = d->hw_ticks;
+	}
+	d->unit_save_failed = !ok;
 }
 
 /* Returns 0, -EBUSY if another engine runs for the device, or another error < 0. */
