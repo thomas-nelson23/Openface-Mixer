@@ -3061,7 +3061,7 @@ class MainWindow(QMainWindow):
             self.sync_strips()
             self.refresh_settings_buttons()
             for popup in self.findChildren(ChannelSettings):
-                popup.refresh_autoset()
+                popup.refresh_from_unit()
         # also without a change: the engine then takes the mix's value for the unit's again
         self.push_matrix()
         self.engine.ack_unit(pending)

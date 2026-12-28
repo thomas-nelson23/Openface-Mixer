@@ -42,7 +42,7 @@ OFF_PANEL = OFF_DESKTOP_LINKS + (DESKTOP_PLAY_WORDS + DESKTOP_CAPTURE_WORDS) * 4
 PANEL = struct.Struct("<18I")       # three outputs, each master and five sends
 OFF_PANEL_ACK = OFF_PANEL + PANEL.size
 OFF_UNIT = OFF_PANEL_ACK + PANEL.size
-UNIT = struct.Struct("<14I")        # ten output pairs' volumes, four inputs' Autoset
+UNIT = struct.Struct("<18I")        # ten output pairs' volumes, four inputs' Autoset and gain
 OFF_UNIT_ACK = OFF_UNIT + UNIT.size
 SHM_SIZE = OFF_UNIT_ACK + UNIT.size
 

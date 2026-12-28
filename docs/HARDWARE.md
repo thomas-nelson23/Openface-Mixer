@@ -407,8 +407,11 @@ Checked on a unit (firmware 36, issue #90), which showed that:
   engine waits for that register, for 5 s at most, and reads the clock source back from the same
   dump. For the other models the last register isn't known: there the dump counts as over once no
   register has been reported for 0.5 s.
-- The unit reports its volume knob and Autoset by itself while a program keeps it alive (cupakm).
-  Openface Mixer follows both ([below](#changes-made-on-the-ucx-ii)). Any other setting changed on
+- While a program keeps it alive, the unit reports by itself: each click of its volume knob, for both
+  outputs of the pair; Autoset; and the input gain at each step while Autoset lowers it. When a
+  program writes the volume of one side of a pair, it reports the other side, and usually nothing
+  when a program writes both (measured by cupakm, #90).
+  Openface Mixer follows all three ([below](#changes-made-on-the-ucx-ii)). Any other setting changed on
   the unit within the check, about 2 s after Openface Mixer sent it with the window open and up to
   4 s with the engine alone, is set back; after that it stays until it is sent again.
 - Mixer gains are signed: `0x8000 | gain × 0x1000`, or `gain × 0x8000` below 0.5 for finer steps,
@@ -431,8 +434,8 @@ Checked on a unit (firmware 36, issue #90), which showed that:
 
 The last change wins, whether it was made on the unit or in the app. The engine keeps what the unit
 has apart from what the mix asks for, so taking over a change sends nothing back (the idea is from
-kordax's [LinuxFace Mixer](https://github.com/kordax/LinuxFace-Mixer)). It passes the output volume
-or Autoset on in shared memory (`unit[]`), where the latest value of each control waits until the
+kordax's [LinuxFace Mixer](https://github.com/kordax/LinuxFace-Mixer)). It passes the output
+volume, Autoset or the gain of AN 1–4 on in shared memory (`unit[]`), where the latest value of each control waits until the
 window has put it into the mix and says so (`unit_ack[]`). With no window, the engine goes on using
 the waiting value and saves it in `unit-changes.conf`, for after a restart of the computer.
 
@@ -449,9 +452,9 @@ something the app sent. The rules that tell them apart are in `engine/fireface_u
 
 An output that is muted or off in the app stays silent while the window is closed, also when its
 volume is turned up on the unit. With the window open, a fader that was off follows the knob, and a
-muted output is set back to off. All of this is checked against a simulated unit only. Whether a
-real one also reports what a program writes, and both sides of an output pair, is not known; both
-cases are handled.
+muted output is set back to off. The gain is followed because Autoset
+lowers it when an input clips: without that, the next connect would bring back the gain that
+clipped. All of this is checked against a simulated unit only.
 
 ## Fireface UFX and UFX II over USB
 

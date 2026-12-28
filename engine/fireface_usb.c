@@ -53,7 +53,8 @@ const struct ffusb_model ucx2usb_model = {
 	.card = "Fireface UCX II", .n_in = 20, .n_out = 20,
 	.n_src_in = 20, .control_port = 1, .vol_reg = 0x0500, .vol_step = 0x40,
 	.clock_reg = 0x3064, .rate_reg = 0x3065, .dump = 0x3e0467cd, .dump_end = 0x2fc0,
-	.room_reg = 0x3400, .room_report = 0x35d0, .room_n = 20 * 0x20, .autoset_reg = 0x000a,
+	.room_reg = 0x3400, .room_report = 0x35d0, .room_n = 20 * 0x20,
+	.autoset_reg = 0x000a, .gain_reg = 0x0008,
 };
 const struct ffusb_model ufxusb_model = {
 	.card = "Fireface UFX (", .n_in = 30, .n_out = 30,
@@ -279,9 +280,10 @@ long ff802usb_proc_avail(const char *text, int sub)
 /* ---------- ALSA sequencer ---------- */
 
 /* The controls that are followed when they change on the unit: every output's volume, then the
- * Autoset of the first inputs. Outputs are pairs in the app, and share a slot of ofm_shm.unit[]. */
+ * Autoset and then the gain of the first inputs. Outputs are pairs in the app, and share a slot of ofm_shm.unit[]. */
 #define FOLLOW_OUT  (2 * OFM_UNIT_VOLUMES)
-#define N_FOLLOW    (FOLLOW_OUT + OFM_UNIT_AUTOSET)
+#define FOLLOW_CMD  (OFM_N_UNIT - OFM_UNIT_VOLUMES)   /* those that are settings in dev_cmd */
+#define N_FOLLOW    (FOLLOW_OUT + FOLLOW_CMD)
 
 #define N_BEFORE    16   /* a send per 20 ms tick for FFUSB_CROSS_MS */
 
@@ -339,8 +341,8 @@ struct ff802usb {
 
 	/* changes made on the unit */
 	struct followed followed[N_FOLLOW];
-	int autoset_cmd[OFM_UNIT_AUTOSET];   /* the slot of dev_cmd that sets it, or -1 */
-	bool linked[OFM_UNIT_AUTOSET / 2];   /* the input pair is stereo in the unit */
+	int cmd_slot[FOLLOW_CMD];             /* the slot of dev_cmd that sets it, or -1 */
+	bool linked[OFM_UNIT_INPUTS / 2];   /* the input pair is stereo in the unit */
 	bool dumping;               /* a dump is coming, asked for at dump_asked_at */
 	bool dump_overlaps;         /* the last one may not have been over then */
 	struct timespec dump_asked_at;
@@ -540,8 +542,8 @@ static void forget_sent(struct ff802usb *f)
 	memset(f->followed, 0, sizeof(f->followed));
 	for (int i = 0; i < N_FOLLOW; i++)
 		forget_before(&f->followed[i]);
-	for (int i = 0; i < OFM_UNIT_AUTOSET; i++)
-		f->autoset_cmd[i] = -1;
+	for (int i = 0; i < FOLLOW_CMD; i++)
+		f->cmd_slot[i] = -1;
 	memset(f->sent_gain, 0xff, sizeof(f->sent_gain));
 	memset(f->sent_vol, 0xff, sizeof(f->sent_vol));
 	memset(f->sent_cmd, 0, sizeof(f->sent_cmd));
@@ -584,16 +586,20 @@ static int followed_reg(const struct ffusb_model *m, unsigned int reg)
 		return -1;
 	if (reg >= m->vol_reg && reg < (unsigned int)m->vol_reg + m->vol_step * FOLLOW_OUT)
 		return (reg - m->vol_reg) % m->vol_step ? -1 : (int)(reg - m->vol_reg) / m->vol_step;
-	if (reg >= m->autoset_reg && reg < m->autoset_reg + 0x40u * OFM_UNIT_AUTOSET)
-		return (reg - m->autoset_reg) % 0x40 ? -1 :
-		       FOLLOW_OUT + (int)(reg - m->autoset_reg) / 0x40;
-	return -1;
+	int c = reg / 0x40;
+	if (c >= OFM_UNIT_INPUTS)
+		return -1;
+	return reg % 0x40 == m->autoset_reg ? FOLLOW_OUT + c :
+	       reg % 0x40 == m->gain_reg ? FOLLOW_OUT + OFM_UNIT_INPUTS + c : -1;
 }
 
 static unsigned int register_of(const struct ffusb_model *m, int i)
 {
-	return i < FOLLOW_OUT ? (unsigned int)(m->vol_reg + m->vol_step * i) :
-				(unsigned int)(m->autoset_reg + 0x40 * (i - FOLLOW_OUT));
+	if (i < FOLLOW_OUT)
+		return (unsigned int)(m->vol_reg + m->vol_step * i);
+	i -= FOLLOW_OUT;
+	return (unsigned int)(0x40 * (i % OFM_UNIT_INPUTS) +
+			      (i < OFM_UNIT_INPUTS ? m->autoset_reg : m->gain_reg));
 }
 
 static int unit_slot(int i)
@@ -629,7 +635,7 @@ static uint32_t wanted_cmd(struct ff802usb *f, const struct ofm_shm *s, int slot
 	uint16_t v;
 	if (i < FOLLOW_OUT)
 		return c;
-	f->autoset_cmd[i - FOLLOW_OUT] = slot;
+	f->cmd_slot[i - FOLLOW_OUT] = slot;
 	return ff802_parity(unit_change(s, i, &v) ? (c & 0x7fff0000) | v : c);
 }
 
@@ -638,13 +644,13 @@ static uint32_t sent_to(const struct ff802usb *f, int i)
 {
 	if (i < FOLLOW_OUT)
 		return f->sent_vol[i];
-	int slot = f->autoset_cmd[i - FOLLOW_OUT];
+	int slot = f->cmd_slot[i - FOLLOW_OUT];
 	return slot < 0 || !f->sent_cmd[slot] ? UNSENT : f->sent_cmd[slot] & 0xffff;
 }
 
 static bool *touched_flag(struct ff802usb *f, int i)
 {
-	return i < FOLLOW_OUT ? &f->touched_vol[i] : &f->touched_cmd[f->autoset_cmd[i - FOLLOW_OUT]];
+	return i < FOLLOW_OUT ? &f->touched_vol[i] : &f->touched_cmd[f->cmd_slot[i - FOLLOW_OUT]];
 }
 
 /* A followed control is about to be sent something else than before. */
@@ -688,7 +694,7 @@ static void now_has(struct ff802usb *f, int i, uint16_t val)
 	if (i < FOLLOW_OUT)
 		f->sent_vol[i] = val;
 	else
-		f->sent_cmd[f->autoset_cmd[i - FOLLOW_OUT]] =
+		f->sent_cmd[f->cmd_slot[i - FOLLOW_OUT]] =
 			ff802_parity((uint32_t)register_of(f->m, i) << 16 | val);
 }
 
@@ -710,7 +716,7 @@ static void take_unit_changes(struct ff802usb *f, struct ofm_shm *s)
 		bool changed;
 		uint32_t want = i < FOLLOW_OUT ? wanted_vol(f, s, i, &changed) :
 				sent == UNSENT ? 0 :
-				wanted_cmd(f, s, f->autoset_cmd[i - FOLLOW_OUT]) & 0xffff;
+				wanted_cmd(f, s, f->cmd_slot[i - FOLLOW_OUT]) & 0xffff;
 		if (sent != UNSENT && want == sent && ms_since(&w->sent) < FFUSB_CROSS_MS)
 			continue;            /* a later report may take it back */
 		w->heard = false;
@@ -730,7 +736,7 @@ static void take_unit_changes(struct ff802usb *f, struct ofm_shm *s)
 		/* the other side of a pair has the same value in the app. The unit changes both
 		 * when they are stereo there; the check finds it if it did not */
 		int other = i ^ 1;
-		if (i >= FOLLOW_OUT && !f->linked[(i - FOLLOW_OUT) / 2])
+		if (i >= FOLLOW_OUT && !f->linked[(i - FOLLOW_OUT) % OFM_UNIT_INPUTS / 2])
 			continue;
 		if (i >= FOLLOW_OUT)
 			publish(s, unit_slot(other), w->val);
@@ -1005,7 +1011,7 @@ static int sync_mix(void *h, struct ofm_shm *s, bool full)
 	for (int i = 0; i < OFM_N_DEV_CMD; i++) {
 		uint32_t c = wanted_cmd(f, s, i);
 		unsigned int reg = (c >> 16) & 0x7fff;
-		if (m->autoset_reg && (reg & 0x3f) == 2 && reg >> 6 < OFM_UNIT_AUTOSET)
+		if (m->autoset_reg && (reg & 0x3f) == 2 && reg >> 6 < OFM_UNIT_INPUTS)
 			f->linked[reg >> 7] = c & 1;    /* the stereo flag, input 1's 0x0002 */
 		if (c == 0 || c == f->sent_cmd[i] || !(room = room && f->budget >= FF802USB_MSG_LEN))
 			continue;

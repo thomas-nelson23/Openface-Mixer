@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import patch
 
 from openface_mixer import config, control_room, engine, model, ucx2
-from openface_mixer.channel_settings import ChannelSettings
 from openface_mixer.devices import DEVICES
 from tests.test_controls import WindowCase
 
@@ -84,6 +83,20 @@ class TakeChangesTest(unittest.TestCase):
         self.assertTrue(self.take(_13=0))
         self.assertEqual(auto, [False, True, False, False])
 
+    def test_the_gain_autoset_lowered_stays(self):
+        hw = self.st["hw"]
+        gain = hw["in"]["gain"]
+        gain[0], gain[2] = 75.0, 20.0
+        hw["in"]["autoset"][0] = True
+        self.assertTrue(self.take(_14=740, _16=185))
+        self.assertEqual(gain[:4], [74.0, 0.0, 18.5, 0.0])
+        self.assertTrue(hw["in"]["autoset"][0])
+        words = {w >> 16 & 0x7FFF: w & 0xFFFF for w in ucx2.usb_commands(hw, self.st)}
+        self.assertEqual(words[ucx2.IN_GAIN], 740)          # what the next connect sends
+        self.st["stereo"]["in"][0] = True
+        self.assertTrue(self.take(_15=731))                 # a linked pair has one gain
+        self.assertEqual(gain[:2], [73.1, 73.1])
+
 
 class WindowTest(WindowCase):
     device = "ucx2"
@@ -102,6 +115,8 @@ class WindowTest(WindowCase):
         return e
 
     def test_the_window_follows(self):
+        from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox
+        from openface_mixer.channel_settings import ChannelSettings
         w, e = self.w, self.segment()
         pair = 1
         w.st["out"][pair].update(gain=0.0, mute=False)
@@ -110,9 +125,10 @@ class WindowTest(WindowCase):
         self.addCleanup(popup.close)
         struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * pair, 0x10000 | raw(-12.3))
         struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 10, 0x10001)
+        struct.pack_into("<I", e.m, engine.OFF_UNIT + 4 * 14, 0x10000 | 123)
 
         def before_the_ack(*_a, **_kw):
-            self.assertEqual(len(e.unit_changes()), 2)      # the mix goes out first
+            self.assertEqual(len(e.unit_changes()), 3)      # the mix goes out first
 
         with patch.object(w, "engine", e), \
                 patch.object(e, "write_device", side_effect=before_the_ack) as device:
@@ -125,7 +141,8 @@ class WindowTest(WindowCase):
         out, = struct.unpack_from("<f", e.m, engine.OFF_OUT_GAIN + 4 * 2 * pair)
         self.assertAlmostEqual(model.lin2db(out), -12.3, places=4)
         self.assertTrue(w.st["hw"]["in"]["autoset"][0])
-        self.assertTrue(popup.autoset[0].isChecked())
+        self.assertTrue(popup.findChild(QCheckBox, "autoset").isChecked())
+        self.assertEqual(popup.findChild(QDoubleSpinBox).value(), 12.3)
         self.assertTrue(w._save_timer.isActive())
         self.assertTrue(w._panel_timer.isActive())
 

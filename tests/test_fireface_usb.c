@@ -698,6 +698,46 @@ static void check_unit_changes(void)
 	ofm_backend_ucx2.destroy(h);
 }
 
+/* Autoset lowers the gain by itself, a step at a time. The old gain must not come back, with the
+ * next connect least of all (cupakm, issue #90). */
+static void check_unit_autoset_gain(void)
+{
+	static struct ofm_shm s;
+	const uint32_t gain = 0x0008u << 16;
+	void *h = unit_with_mix(&s, false);
+
+	s.dev_cmd[4] = gain | 750;
+	run_unit(h, &s, 500);                           /* the user turned it up */
+	for (int v = 745; v >= 730; v -= 5) {
+		reports(h, &(uint32_t){ gain | (uint32_t)v }, 1);
+		check("autoset gain: nothing sent back", run_unit(h, &s, 40), 0);
+	}
+	check("autoset gain: passed on", unit_val(&s, OFM_UNIT_GAINS), 730);
+	check("autoset gain: not for the other input", s.unit[OFM_UNIT_GAINS + 1], 0);
+	/* no check sends the old one again either, though it had only just been set */
+	run_unit(h, &s, 1300);
+	reports(h, &(uint32_t){ gain | 730 }, 1);
+	unit_dump(h, 0, 0, 0, 0);
+	check("autoset gain: the check leaves it", run_unit(h, &s, 6000), 0);
+
+	for (int window = 0; window < 2; window++) {
+		if (window) {
+			s.dev_cmd[4] = gain | 730;
+			s.unit_ack[OFM_UNIT_GAINS] = s.unit[OFM_UNIT_GAINS];
+			check("autoset gain: the window has it", run_unit(h, &s, 60), 0);
+		}
+		n_sent = 0;
+		ofm_backend_ucx2.sync(h, &s, true);
+		bool low = false, high = false;
+		for (int i = 0; i < n_sent; i++) {
+			low |= sent[i].word == ff802_parity(gain | 730);
+			high |= sent[i].word == ff802_parity(gain | 750);
+		}
+		check("autoset gain: a connect sends the lower one", low && !high, 1);
+	}
+	ofm_backend_ucx2.destroy(h);
+}
+
 static void check_unit_off(void)
 {
 	static struct ofm_shm s;
@@ -780,6 +820,7 @@ int main(void)
 	ffusb_auto_verify = true;
 	check_unit_connect();
 	check_unit_changes();
+	check_unit_autoset_gain();
 	check_unit_off();
 	check_unit_others();
 	ffusb_auto_verify = false;

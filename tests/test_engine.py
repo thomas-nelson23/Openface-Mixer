@@ -40,7 +40,7 @@ class SharedMemoryTest(unittest.TestCase):
                           engine.OFF_DESKTOP_LINKS, engine.OFF_PANEL, engine.OFF_PANEL_ACK, engine.OFF_UNIT,
                           engine.OFF_UNIT_ACK, engine.SHM_SIZE),
                          (64, 70752, 71128, 71880, 72256, 72260, 88644, 89396, 89772, 90524,
-                          90900, 90916, 91668, 91700, 91772, 91844, 91900, 91956))
+                          90900, 90916, 91668, 91700, 91772, 91844, 91916, 91988))
         # the meter extras, in this order after the command slots
         self.assertEqual(re.findall(r"^\tfloat (\w+)\[", LAYOUT, re.M)[-4:],
                          ["rms_src", "rms_out", "over_src", "over_out"])

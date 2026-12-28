@@ -69,9 +69,10 @@ struct ffusb_model {
 	uint16_t mixer_in_base, mixer_play_base, mixer_stride;
 	bool mixer_v2;         /* UFX II/III/+: signed dB/10 plus channel and parameter flags */
 	bool mixer_ufxplus;    /* UFX+: volume parameter uses bit 14 clear */
-	/* Follow the output volumes and Autoset when they are changed on the unit; autoset_reg is
+	/* Follow the output volumes and these two settings of the first OFM_UNIT_INPUTS inputs when
+	 * they change on the unit (Autoset lowers the gain by itself). The registers are
 	 * input 1's, 0x40 to the next. 0: the app's settings are the only ones. */
-	uint16_t autoset_reg;
+	uint16_t autoset_reg, gain_reg;
 };
 extern const struct ffusb_model ff802usb_model, ucx2usb_model, ufxusb_model, ufx2usb_model,
 	ufx3usb_model, ufxplususb_model;
@@ -165,7 +166,10 @@ extern struct ffusb_port ffusb_port;
 extern bool ffusb_auto_verify;          /* tests switch the timed check off */
 
 /* Changes made on the unit (issue #90): the last change wins, whether it was made on the unit or
- * in the app. A UCX II reports its volume knob and Autoset by itself while the keep-alives run.
+ * in the app. While the keep-alives run, a UCX II reports its volume knob (each click, for both
+ * outputs of the pair) and Autoset by itself, and the input gain at each step that Autoset lowers
+ * it. When a program writes the volume of one side of a pair, it reports the other side; when it
+ * writes both, as here, usually nothing (all measured by cupakm).
  * What the backend has sent (sent_*) stands for what the unit has, apart from what the mix in
  * shared memory asks for: a report updates the first and is passed on in ofm_shm.unit[], and
  * nothing is sent back. This separation comes from kordax's LinuxFace Mixer (MIT,

@@ -51,7 +51,7 @@ class ChannelSettings(QFrame):
         self.kind = kind
         self.channels = channels
         self.input_mix = input_mix
-        self.autoset = None             # the UCX II's check box and the inputs it is for
+        self.from_unit = []             # (widget, what shows its value again), see refresh_from_unit
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(12), px(10), px(12), px(12))
         lay.setSpacing(px(8))
@@ -284,6 +284,8 @@ class ChannelSettings(QFrame):
             analog = [c for c in channels if c < ucx2.N_ANALOG_IN]
             if analog:
                 row = self._gain(grid, row, part["gain"], analog, ucx2.gain_max(analog[0]))
+                spin = grid.itemAtPosition(row - 1, 1).widget()
+                self.from_unit.append((spin, lambda: spin.setValue(part["gain"][analog[0]])))
             mic = [ucx2.MIC_INPUTS.index(c) for c in channels if c in ucx2.MIC_INPUTS]
             if mic:
                 row = self._check(grid, row, "48V phantom power", part["p48"], mic)
@@ -296,8 +298,10 @@ class ChannelSettings(QFrame):
             auto = [ucx2.AUTOSET_INPUTS.index(c) for c in channels if c in ucx2.AUTOSET_INPUTS]
             if auto:
                 row = self._check(grid, row, "Autoset", part["autoset"], auto)
-                self.autoset = grid.itemAtPosition(row - 1, 0).widget(), auto
-                self.autoset[0].setToolTip(
+                box = grid.itemAtPosition(row - 1, 0).widget()
+                self.from_unit.append((box, lambda: box.setChecked(part["autoset"][auto[0]])))
+                box.setObjectName("autoset")
+                box.setToolTip(
                     "Lowers the gain automatically before the input clips")
         else:
             analog = [c for c in channels if c < ucx2.N_LINE_OUT + 2]
@@ -395,13 +399,12 @@ class ChannelSettings(QFrame):
                 row = self._combo(grid, row, f"{proto.chan_label('out', c)} level",
                                   levels, part["level"], [c])
 
-    def refresh_autoset(self):
-        """Autoset was switched on the unit."""
-        if self.autoset:
-            box, inputs = self.autoset
-            box.blockSignals(True)
-            box.setChecked(any(self.s["in"]["autoset"][i] for i in inputs))
-            box.blockSignals(False)
+    def refresh_from_unit(self):
+        """Autoset or the gain changed on the unit."""
+        for widget, show in self.from_unit:
+            widget.blockSignals(True)
+            show()
+            widget.blockSignals(False)
 
     def _set_key(self, key, v):
         self.s[key] = v

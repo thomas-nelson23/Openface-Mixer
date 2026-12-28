@@ -128,8 +128,11 @@ def gain_max(c):
 
 def take_unit_changes(st, changes):
     """Put changes made on the unit into the mix. changes: {slot: value} as in ofm_shm.unit[]
-    (engine/shm_layout.h), first each output pair's volume register, then Autoset of AN 1-4.
-    Returns whether the mix changed.
+    (engine/shm_layout.h), first each output pair's volume register, then Autoset and then
+    the gain of AN 1-4. Returns whether the mix changed.
+
+    Autoset lowers the gain when the input clips. The lower gain is kept, or the next connect
+    would bring back the one that clipped.
 
     The volume the unit has is not always the pair's own level: Dim is part of it, and with
     Speaker B on, the Speaker B pair plays at the Main Out level. A pair that is muted, or silent
@@ -138,12 +141,13 @@ def take_unit_changes(st, changes):
     changed = False
     for slot, raw in changes.items():
         if slot >= N_OUT // 2:
-            c, on = slot - N_OUT // 2, bool(raw)
-            autoset = st["hw"]["in"]["autoset"]
+            is_gain, c = divmod(slot - N_OUT // 2, len(AUTOSET_INPUTS))
+            values = st["hw"]["in"]["gain" if is_gain else "autoset"]
+            value = min(gain_max(c), raw / 10) if is_gain else bool(raw)
             pair = c // 2 * 2
             for i in (pair, pair + 1) if st["stereo"]["in"][c // 2] else (c,):
-                changed |= autoset[i] != on
-                autoset[i] = on
+                changed |= values[i] != value
+                values[i] = value
             continue
         pair = slot
         if control_room.has_speaker_b(st):

@@ -212,8 +212,8 @@ static struct ofm_shm *check_shm(void)
 	check("panel", offsetof(struct ofm_shm, panel), 91700);
 	check("panel_ack", offsetof(struct ofm_shm, panel_ack), 91772);
 	check("unit", offsetof(struct ofm_shm, unit), 91844);
-	check("unit_ack", offsetof(struct ofm_shm, unit_ack), 91900);
-	check("segment size", sizeof(struct ofm_shm), 91956);
+	check("unit_ack", offsetof(struct ofm_shm, unit_ack), 91916);
+	check("segment size", sizeof(struct ofm_shm), 91988);
 
 	first.be = second.be = &fake_backend;
 	check("first engine", shm_setup(&first), 0);
@@ -984,7 +984,7 @@ static void check_unit_changes(struct ofm_shm *s)
 	next.be = &fake_backend;
 	config_path(&d, "matrix.bin", matrix, sizeof(matrix));
 	FILE *f = fopen(path, "a");
-	fputs("3 999\n99 1\n-1 1\n", f);                /* what no engine writes */
+	fputs("3 999\n14 751\n99 1\n-1 1\n", f);                /* what no engine writes */
 	fclose(f);
 	static struct ofm_shm mix;
 	f = fopen(matrix, "wb");
@@ -999,7 +999,7 @@ static void check_unit_changes(struct ofm_shm *s)
 	check("is still to be taken in", next.shm->unit[2] != next.shm->unit_ack[2], 1);
 	check("Autoset", next.shm->unit[OFM_UNIT_VOLUMES + 1] & 0xffff, 1);
 	check("not what the window had", next.shm->unit[4], 0);
-	check("nor nonsense", next.shm->unit[3], 0);
+	check("nor nonsense", next.shm->unit[3] | next.shm->unit[14], 0);
 
 	/* a window takes them in: the file goes */
 	for (int i = 0; i < OFM_N_UNIT; i++)

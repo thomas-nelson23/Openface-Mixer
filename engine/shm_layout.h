@@ -29,8 +29,9 @@
 
 /* What the engine follows when it is changed on the interface itself (unit[] below). */
 #define OFM_UNIT_VOLUMES 10                 /* output pairs' levels, 0.1 dB, signed; -650 = off */
-#define OFM_UNIT_AUTOSET 4                  /* inputs 1-4's Autoset, 0 or 1 */
-#define OFM_N_UNIT (OFM_UNIT_VOLUMES + OFM_UNIT_AUTOSET)
+#define OFM_UNIT_INPUTS 4                   /* inputs 1-4's Autoset, 0 or 1, and then their */
+#define OFM_UNIT_GAINS (OFM_UNIT_VOLUMES + OFM_UNIT_INPUTS)     /* gains, 0.1 dB from 0 on */
+#define OFM_N_UNIT (OFM_UNIT_GAINS + OFM_UNIT_INPUTS)
 
 _Static_assert(sizeof(_Atomic uint32_t) == 4 && ATOMIC_INT_LOCK_FREE == 2,
 	       "desktop capture gain requires lock-free 32-bit atomics");
@@ -117,7 +118,7 @@ static inline int ofm_unit_valid(int i, uint32_t raw)
 {
 	if (i < OFM_UNIT_VOLUMES)
 		return (int16_t)raw >= -650 && (int16_t)raw <= 60;
-	return raw <= 1;
+	return raw <= (i < OFM_UNIT_GAINS ? 1 : 750);
 }
 
 #endif

@@ -16,9 +16,11 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
   again whatever didn't arrive; the mixer gains, which it can't read back, are sent a second
   time (#90, thanks to cupakm). It waits until the interface has reported everything, up to 5
   seconds. If you change something on the interface within 2 to 4 seconds after Openface set it,
-  Openface sets it back (except the output levels and Autoset of the UCX II, see below).
+  Openface sets it back (except the output levels, Autoset and gain of the UCX II, see below).
 - **Fireface UCX II: what you change on the unit stays.** Turn the volume knob or switch Autoset on
   the unit, and Openface takes it over: the fader follows, and the change is saved with the mix.
+  When Autoset lowers the gain of an input, the lower gain is kept too, so the gain that clipped
+  doesn't come back at the next connect.
   The last change wins, wherever you made it. With the window closed the engine keeps the change,
   over a restart of the computer too, until you open the window again. Connecting still sends your
   saved mix to the unit, never the other way round. An output that is muted in Openface stays
