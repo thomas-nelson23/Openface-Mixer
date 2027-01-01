@@ -190,7 +190,8 @@ class _Placer:
         pass
 
 
-UDEV_RULES = {"digiface": "70-rme-digiface.rules", "ff802": "70-rme-fireface.rules",
+UDEV_RULES = {"babyface": "70-rme-babyface-pro.rules",
+              "digiface": "70-rme-digiface.rules", "ff802": "70-rme-fireface.rules",
               "ff800": "70-rme-fireface.rules", "ff400": "70-rme-fireface.rules"}
 
 
@@ -288,6 +289,11 @@ def hw_state(dev, state):
 def hw_words(dev, state):
     """(the words of the Hardware mixer row, what to do about it or "")."""
     short = dev.name.replace("RME ", "")
+    if dev.key == "babyface" and state == "wrong-driver":
+        return "Check driver", "The Babyface needs a compatible snd-fireface-uc driver (ABI 9)."
+    if dev.key == "babyface" and state == "no-access":
+        return ("No permission", "With snd-fireface-uc, check access to the Babyface "
+                "hwdep node in /dev/snd. For direct USB control, " + udev_rule_hint(dev))
     if dev.key == "babyfacepro" and state == "wrong-driver":
         return "Check driver", "The Babyface Pro mixer controls do not match a supported ALSA driver."
     hint = dev.missing_hint() if state == "no-device" else ""
@@ -598,12 +604,17 @@ class SettingsPanel(QWidget):
             self._build_former(lay)
         elif dev.family == "hdspe":
             self._build_hdspe(lay)
-        elif dev.key == "babyfacepro":
+        elif dev.key in ("babyface", "babyfacepro"):
             clock = Section("CLOCK")
             self.clock_grid = QGridLayout(clock)
-            note = QLabel("Use the Pro Audio profile for all channels. In proprietary mode keep "
-                          "playback and optical sources stereo. The driver only routes left to "
-                          "left and right to right for these pairs.")
+            if dev.key == "babyface":
+                note = QLabel("The original Babyface mixer uses proprietary USB mode. "
+                              "With snd-fireface-uc installed, select the Pro Audio "
+                              "profile in PipeWire for all channels.")
+            else:
+                note = QLabel("Use the Pro Audio profile for all channels. In proprietary mode keep "
+                              "playback and optical sources stereo. The driver only routes left to "
+                              "left and right to right for these pairs.")
             note.setWordWrap(True)
             self.clock_grid.addWidget(note, 0, 0, 1, 2)
             lay.addWidget(clock)
@@ -1930,7 +1941,13 @@ class SettingsPanel(QWidget):
         self._show_strip()
 
     def _update_hw_mixer(self, status, engine_error):
-        value, tip = desktop_audio_status(self.dev, self.st, status)
+        mixer_only = (self.dev.key == "babyface" and status and status["hw"] == "active"
+                      and not status.get("dev_status"))
+        if mixer_only:
+            value = light(OFF, "Mixer only")
+            tip = "Playback and recording require a recognized snd-fireface-uc audio device."
+        else:
+            value, tip = desktop_audio_status(self.dev, self.st, status)
         self.desktop_audio_label.setText(value)
         self.desktop_audio_label.setToolTip(tip)
         if status is None:
@@ -1944,6 +1961,8 @@ class SettingsPanel(QWidget):
             self.eng_btn.setText("Start engine")
             return
         value, note = hw_state(self.dev, status["hw"])
+        if mixer_only:
+            note = tip
         if self.dev.key == "babyfacepro" and status["hw"] == "active" and status.get("dev_status"):
             note = ("Some playback or optical sends cross left and right channels. "
                     "The proprietary driver skips those sends. Link the source as stereo "
@@ -1960,9 +1979,10 @@ class SettingsPanel(QWidget):
         self.eng_label.setText(light(CYAN, "Running") if status["processing"] else
                                light(RED, "Not responding"))
         meter_note = ""
-        if self.dev.key == "babyfacepro" and status["hw"] == "active" and not status["hw_levels"]:
+        if (self.dev.key in ("babyface", "babyfacepro") and status["hw"] == "active"
+                and not status["hw_levels"]):
             error = status.get("dev_status2")
-            if error == errno.ENOTSUP:
+            if self.dev.key == "babyfacepro" and error == errno.ENOTSUP:
                 meter_note = "Hardware meters require proprietary mode with snd-usb-babyface-pro."
             elif error in (errno.EACCES, errno.EPERM):
                 meter_note = ("Hardware meters need USB access. Install the "

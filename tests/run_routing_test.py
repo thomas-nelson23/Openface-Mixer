@@ -393,6 +393,7 @@ def main():
                 "-Wno-unused-parameter", "-pthread", "-o", str(test_engine),
                 str(ROOT / "tests" / "test_routing_engine.c")]
             + [str(ROOT / "engine" / name) for name in (
+                "babyface.c", "babyface_hwdep.c",
                 "babyface_pro.c", "backend_digiface.c", "digiface_usb.c", "fireface_fw.c", "fireface_usb.c",
                 "hdspe.c", "matrix_file.c")]
             + shlex.split(engine_flags) + ["-lm"],

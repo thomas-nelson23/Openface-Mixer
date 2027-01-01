@@ -5,6 +5,9 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 
 ## Unreleased
 
+- **Original RME Babyface** in proprietary USB mode. Choose **RME Babyface** for
+  routing, output levels, meters and optional preamp settings. The mixer works
+  directly over USB. Computer audio requires a separate driver.
 - **Packages for Debian, Ubuntu and Mint:** releases come with `.deb` files, for Debian 13 and
   Ubuntu 25.04 or newer, and for Ubuntu 24.04 and Mint 22. No compiling and no PySide6 from pip.
   A copy from the one-line installer is replaced, and your mixes stay.
@@ -248,6 +251,12 @@ installed from **Updates** in the settings (see the [README](README.md#updates))
 These changes were made and tested without the interface attached, and they ship so that
 people who have one can try them. Please try the points for your interface and
 [open an issue](https://github.com/thomas-nelson23/Openface-Mixer/issues) with what you find.
+
+**Original Babyface**
+
+- Detection, status and meters were checked at 44.1 kHz. Please check the routing
+  and output levels at low monitoring volume, preamp controls with suitable equipment,
+  and playback and recording with `snd-fireface-uc` (hwdep ABI 9).
 
 **Every interface**
 

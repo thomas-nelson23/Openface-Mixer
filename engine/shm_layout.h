@@ -51,7 +51,7 @@ struct ofm_shm {
 	uint32_t sink_linked;    /* legacy: 1 while every desktop sink/source (pw_nodes) is linked */
 	uint32_t dev_status;     /* device status word (Fireface 802: sync status register;
 	                          * Fireface 800: first status quadlet) */
-	uint32_t dev_status2;    /* Fireface 800: second status quadlet. Babyface Pro: meter errno */
+	uint32_t dev_status2;    /* Fireface 800: second status quadlet. Babyface family: meter errno */
 	uint32_t gui_heartbeat;  /* written by the GUI: incremented each time it reads the meters.
 	                          * While it stands still nobody is looking, and the engine reads
 	                          * the device's meters at its idle rate */

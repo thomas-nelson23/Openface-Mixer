@@ -71,6 +71,7 @@ static inline bool ofm_card_match(const char *name, const char *prefix)
 	return !isalnum((unsigned char)*p);
 }
 
+extern const struct ofm_backend ofm_backend_babyface;
 extern const struct ofm_backend ofm_backend_babyfacepro;
 extern const struct ofm_backend ofm_backend_digiface;
 extern const struct ofm_backend ofm_backend_ff802;

@@ -101,6 +101,9 @@ class InstallTest(ScriptTest):
             "usr/share/icons/hicolor/scalable/apps/openface-mixer.svg",
             "usr/share/openface-mixer/install-source"])
         usr = pkg / "usr"
+        rules = (usr / "lib/udev/rules.d/70-rme-babyface-pro.rules").read_text()
+        self.assertIn('ATTR{idVendor}=="2a39|0424", ATTR{idProduct}=="3fc7"', rules)
+        self.assertIn('ATTR{idVendor}=="2a39", ATTR{idProduct}=="3fc0"', rules)
         self.assertTrue((usr / "share/openface-mixer/openface_mixer/app.py").is_file())
         self.assertFalse(list(usr.rglob("__pycache__")))
         self.assertEqual((usr / "share/openface-mixer/install-source").read_text(), "package\n")
@@ -140,8 +143,15 @@ class InstallTest(ScriptTest):
             self.assertEqual(source[0], str(REPO))
         # engines are stopped by the 15 characters the kernel keeps of their name
         self.assertIn(f"pkill -u {NOBODY} -x openface-mixer-", calls)
-        self.assertFalse([c for c in calls if " enable " in c or " restart " in c])
-        self.assertIn(f"systemctl --user disable --now {DIGIFACE}", calls)
+        # A connected Babyface must wait for the user to select it. Only a
+        # Digiface gets its engine enabled during a fresh install.
+        starts = [c for c in calls if " enable " in c or " restart " in c]
+        if digiface_connected():
+            self.assertEqual(starts, [f"systemctl --user enable {DIGIFACE}",
+                                      f"systemctl --user restart {DIGIFACE}"])
+        else:
+            self.assertEqual(starts, [])
+            self.assertIn(f"systemctl --user disable --now {DIGIFACE}", calls)
 
         rules = [r for r in ("70-rme-digiface.rules", "70-rme-babyface-pro.rules", "70-rme-fireface.rules")
                  if Path("/etc/udev/rules.d", r).exists()]

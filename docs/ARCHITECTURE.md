@@ -1,7 +1,7 @@
 # Architecture
 
 Openface Mixer is two programs that share one block of memory. All mixing happens in the
-interface's own DSP; the computer only tells it what to do. The Digiface USB, Fireface 802,
+interface's own DSP; the computer only tells it what to do. The Digiface USB, Babyface series, Fireface 802,
 UCX II, UFX, UFX II, UFX III, UFX+, 800 and 400, and HDSPe RayDAT, AIO, AIO Pro and AES use the same
 mix model and GUI; what differs is described by a device (`openface_mixer/devices.py`) in the
 GUI and a backend (`engine/backend.h`) in the engine. Each device has its own engine process,
@@ -20,9 +20,10 @@ shared memory and config files, so several can run at once.
 
 ## Engine (`engine/openface-mixer-engine.c`)
 
-`--device KEY` (`digiface`, the default; `ff802`, `ufxfw`, `ff802usb`, `ucx2`, `ufx`, `ufx2`,
+`--device KEY` (`digiface`, the default; `babyface`, `babyfacepro`, `ff802`, `ufxfw`, `ff802usb`, `ucx2`, `ufx`, `ufx2`,
 `ufx3`, `ufxplus`, `ff800`, `ff400`, `raydat`, `aio`, `aiopro` or `aes`) picks the backend:
-`backend_digiface.c` on top of `digiface_usb.c` (libusb), the 802 and UFX ("latter" protocol)
+`backend_digiface.c` on top of `digiface_usb.c` (libusb), `babyface.c` (direct USB
+or `babyface_hwdep.c` with snd-fireface-uc), `babyface_pro.c` (ALSA controls), the 802 and UFX ("latter" protocol)
 or the 800/400 ("former" protocol, one backend with a model table) in `fireface_fw.c` (FireWire
 transactions through `/dev/fw*`), the 802, UCX II, UFX, UFX II, UFX III or UFX+ over USB in
 `fireface_usb.c` (SysEx through the ALSA sequencer, `/dev/snd/seq`; one backend with a model
@@ -37,7 +38,7 @@ of the engine is the same for all of them.
   channel count to 1x/2x/4x speed), and if the driver has reset the mixer (replug, resume) the
   whole mix is restored.
 - A meter thread reads the device's levels and raises the shared-memory peaks: every 10 ms
-  on the Digiface (`meter_us`; 20 or 30 ms on the others) while a GUI reads them, which the engine
+  on the Digiface and Babyface series (`meter_us`; 20 or 30 ms on the others) while a GUI reads them, which the engine
   sees by the `gui_heartbeat` word the GUI counts up with every meter read. Half a second after
   the last read it drops to `meter_idle_us`, once a second, only so that `hw_levels` stays
   true (the USB Firefaces ten times a second: their meter request also keeps the device's

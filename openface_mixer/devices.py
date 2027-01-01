@@ -8,7 +8,8 @@ import re
 import struct
 from pathlib import Path
 
-from . import fireface400, fireface800, fireface802, hardware, hdspe, ucx2, ufx, ufx2, ufx3, ufxplus
+from . import babyface, fireface400, fireface800, fireface802, hardware, hdspe
+from . import ucx2, ufx, ufx2, ufx3, ufxplus
 from .hardware import DIGIFACE_CARD, Hardware
 from .model import N_SRC, chan_label as digiface_chan_label, pair_label as digiface_pair_label
 
@@ -122,12 +123,62 @@ class Device:
         return None
 
 
-class BabyfacePro(Device):
-    key = "babyfacepro"
-    name = "RME Babyface Pro / Pro FS"
+class BabyfaceDevice(Device):
     bus = "USB"
     phones_pairs = (1,)
     meter_rms = ("in", "play", "out")
+    analog_inputs = 2
+
+    def channels(self, kind, mode):
+        analog = self.analog_inputs if kind == "in" else 4
+        return list(range(analog + 8 // mode))
+
+    def chan_label(self, kind, c, mode):
+        analog = self.analog_inputs if kind == "in" else 4
+        if c >= analog:
+            return f"ADAT {c - analog + 1}"
+        group = "PH" if kind != "in" and c >= 2 else "AN"
+        return f"{group} {c + 1}"
+
+    def pair_label(self, kind, c, mode):
+        return f"{self.chan_label(kind, c, mode)}/{self.chan_label(kind, c + 1, mode).split()[1]}"
+
+
+class Babyface(BabyfaceDevice):
+    key = "babyface"
+    name = "RME Babyface"
+    proto = babyface
+
+    def present(self):
+        # Native USB control works even without an ALSA streaming driver.
+        return any(pid == 0x3fc7 for vendor in (RME_USB_VENDOR, 0x0424)
+                   for pid, _ in usb_devices(vendor, USB_DEVICES))
+
+    def missing_hint(self):
+        return "Connect the original Babyface in proprietary USB mode (2a39:3fc7 or 0424:3fc7)."
+
+    def upgrade_settings(self, st):
+        st["hw"] = babyface.upgrade_settings(st.get("hw"))
+
+    def device_words(self, st):
+        # Keep the block even when all controls return to "unchanged", to clear
+        # any settings the running engine would otherwise restore on reconnect.
+        return babyface.config_word(st["hw"]), [0]
+
+    def channel_has_settings(self, kind, c):
+        return kind == "in" and c in (0, 1)
+
+    def channel_settings_active(self, st, kind, c):
+        hw = st["hw"]
+        return self.channel_has_settings(kind, c) and (
+            hw["gain"][c] is not None or hw["p48"][c] is not None
+            or (c == 1 and hw["hiz"] is not None))
+
+
+class BabyfacePro(BabyfaceDevice):
+    key = "babyfacepro"
+    name = "RME Babyface Pro / Pro FS"
+    analog_inputs = 4
 
     def present(self):
         for path in hardware.ASOUND_CARDS.parent.glob("card*/usbid"):
@@ -143,18 +194,6 @@ class BabyfacePro(Device):
 
     def missing_hint(self):
         return "Use Class Compliant mode or install snd-usb-babyface-pro for proprietary mode."
-
-    def channels(self, kind, mode):
-        return list(range(4 + 8 // mode))
-
-    def chan_label(self, kind, c, mode):
-        if c >= 4:
-            return f"ADAT {c - 3}"
-        group = "PH" if kind != "in" and c >= 2 else "AN"
-        return f"{group} {c + 1}"
-
-    def pair_label(self, kind, c, mode):
-        return f"{self.chan_label(kind, c, mode)}/{self.chan_label(kind, c + 1, mode).split()[1]}"
 
 
 class Digiface(Device):
@@ -515,8 +554,8 @@ class HDSPeCard(Device):
 
 
 DEVICES = {d.key: d for d in (
-    Digiface(), BabyfacePro(), Fireface802(), Fireface802USB(), FirefaceUCX2(), FirefaceUFX(),
-    FirefaceUFXFireWire(), FirefaceUFX2(), FirefaceUFX3(), FirefaceUFXPlus(),
+    Digiface(), Babyface(), BabyfacePro(), Fireface802(), Fireface802USB(), FirefaceUCX2(),
+    FirefaceUFX(), FirefaceUFXFireWire(), FirefaceUFX2(), FirefaceUFX3(), FirefaceUFXPlus(),
     Fireface800(), Fireface400(),
     HDSPeCard(hdspe.MODELS["raydat"], "RME HDSPe RayDAT"),
     HDSPeCard(hdspe.MODELS["aio"], "RME HDSPe AIO"),

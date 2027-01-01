@@ -1,7 +1,8 @@
 # Openface Mixer
 
 A TotalMix-style mixer and control panel for the **RME Digiface USB**, the
-**RME Babyface Pro and Pro FS** (ALSA hardware mixer), the
+**original RME Babyface** (proprietary USB mode), the **RME Babyface Pro and Pro FS**
+(ALSA hardware mixer), the
 **RME Fireface 802** (FireWire, or USB in Class Compliant mode), the **RME Fireface UFX**
 (FireWire or USB in Class Compliant mode), the **RME Fireface UCX II, UFX II, UFX III and UFX+**
 (USB in Class Compliant mode), the **RME Fireface 800 and 400** (FireWire), and the **RME HDSPe RayDAT, AIO, AIO Pro and AES**
@@ -16,6 +17,11 @@ RME's TotalMix only runs on Windows and macOS. Linux streams audio to these inte
 cards), but nothing gave them the TotalMix workflow. Openface Mixer drives the interface's own
 DSP mixer, over USB or FireWire on the Firefaces and the Digiface and through the kernel driver
 on the HDSPe cards and Babyface Pro series.
+
+For the [original Babyface](docs/HARDWARE.md#rme-babyface), choose **RME Babyface**
+or run `openface-mixer --device babyface`. The mixer and meters work directly over USB.
+Computer playback and recording require a separate driver. Support for `snd-fireface-uc`
+is experimental.
 
 For the [Babyface Pro and Pro FS](docs/HARDWARE.md#rme-babyface-pro-and-pro-fs), select
 the **Pro Audio** profile in PipeWire for multichannel audio. Both models support Class
@@ -75,7 +81,7 @@ Compliant mode. Live hardware meters require the `snd-usb-babyface-pro` driver i
   the view under a name; click a filled slot to bring it back. A layout never changes the mix
   (a strip it hides has its solo switched off). Layouts are saved per device.
 - **Meters like TotalMix:** the bright bar is the RMS level and the dimmer bar above it the
-  peak, on interfaces that report RMS (Digiface, Babyface Pro and Pro FS in proprietary
+  peak, on interfaces that report RMS (Digiface, Babyface, Babyface Pro and Pro FS in proprietary
   mode, USB Firefaces, and HDSPe inputs and
   playback; the FireWire Firefaces show peak only). On the View tab, *Meters show* chooses
   between *Peak + RMS*, *Peak*, *RMS* and *True peak*; the number under the meter follows it.
@@ -474,6 +480,7 @@ protocols, channel mappings, and meters.
 | `~/.config/openface-mixer/matrix.bin` | Flattened gain matrix that the engine loads at startup (Digiface) |
 | `~/.config/openface-mixer/ucx2/unit-changes.conf` | What was changed on a Fireface UCX II while no window was open; the next window puts it into the mix |
 | `~/.config/openface-mixer/sinks.conf` | Named duplex Desktop Audio devices and their hardware input/output mappings |
+| `~/.config/openface-mixer/babyface/` | The original Babyface mix and selected preamp settings |
 | `~/.config/openface-mixer/ff802/` | The same files for the Fireface 802 (its clock, AES and channel settings are saved in its `state.json` and `matrix.bin`) |
 | `~/.config/openface-mixer/ff802usb/` | The same for the Fireface 802 over USB |
 | `~/.config/openface-mixer/ff800/` | The same for the Fireface 800 |

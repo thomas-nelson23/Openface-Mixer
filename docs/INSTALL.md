@@ -57,13 +57,16 @@ below and `dpkg-dev`, then run `packaging/deb/build-deb.sh`. It writes to `dist/
   or for the HDSPe cards the `snd-hdspm` driver (in the kernel; cards before 2022) or the
   `snd-hdspe` driver (cards from 2022 on; see
   [hardware notes](HARDWARE.md#selecting-and-using-supported-interfaces)).
+- For the [original Babyface](HARDWARE.md#rme-babyface), use proprietary USB mode.
+  The mixer and meters work without a PCM driver. For computer audio the optional
+  `snd-fireface-uc` driver (hwdep ABI 9) must be installed separately.
 - The Digiface USB on its standard firmware, **not** Class Compliant mode. Its Class Compliant
   firmware has no hardware mixer (no TotalMix), so there is nothing for Openface Mixer to
   control; switch back with RME's Firmware Update Tool (Windows or macOS).
 - PipeWire with WirePlumber for PipeWire's rate and buffer settings. The hardware mixer works
   without it (under JACK alone, for example).
 - Python 3.10+ with PySide6.
-- libusb 1.0 and udev rules for the Digiface, Babyface Pro hardware meters and FireWire access (installed by `make install`).
+- libusb 1.0 and udev rules for the Digiface, Babyface mixer, Babyface Pro hardware meters and FireWire access (installed by `make install`).
 - Build tools: a C compiler, `pkg-config`, and the libpipewire development headers.
 - Optional: the FLAC library's development headers, for recording to FLAC as well as WAV.
 - `amixer` (alsa-utils) and `pactl` (libpulse).

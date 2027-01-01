@@ -162,15 +162,18 @@ if ! cmp -s packaging/70-rme-digiface.rules "$RULE"; then
     fi
 fi
 
-# --- The Babyface Pro driver leaves USB interface 1 available for meters.
+# --- Direct Babyface mixer control and Babyface Pro / Pro FS meters.
 RULE=/etc/udev/rules.d/70-rme-babyface-pro.rules
 if ! cmp -s packaging/70-rme-babyface-pro.rules "$RULE"; then
-    echo "Installing $RULE for Babyface Pro and Pro FS hardware meters (needs sudo)…"
+    echo "Installing $RULE for the Babyface mixer and Babyface Pro / Pro FS meters (needs sudo)…"
     if sudo install -Dm644 packaging/70-rme-babyface-pro.rules "$RULE"; then
         sudo udevadm control --reload || true
         sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=2a39 --attr-match=idProduct=3fc0 || true
+        for vendor in 2a39 0424; do
+            sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor="$vendor" --attr-match=idProduct=3fc7 || true
+        done
     else
-        echo "  skipped: Babyface Pro hardware meters need USB access"
+        echo "  skipped: the Babyface mixer and Babyface Pro meters need USB access"
     fi
 fi
 

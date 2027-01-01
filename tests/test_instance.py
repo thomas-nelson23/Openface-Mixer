@@ -39,6 +39,7 @@ class ConnectedTest(unittest.TestCase):
         (self.root / "firewire").mkdir()
         (self.root / "cards").write_text(CARDS)
         for patch in (mock.patch.object(hardware, "ASOUND_CARDS", self.root / "cards"),
+                      mock.patch.object(devices, "USB_DEVICES", self.root / "usb"),
                       mock.patch.object(devices, "FIREWIRE_DEVICES", self.root / "firewire")):
             patch.start()
             self.addCleanup(patch.stop)
@@ -61,6 +62,22 @@ class ConnectedTest(unittest.TestCase):
         (self.root / "cards").unlink()
         (self.root / "firewire").rmdir()
         self.assertEqual(devices.connected(), set())
+
+    def test_native_babyface_needs_no_alsa_card(self):
+        usb = self.root / "usb" / "3-1"
+        usb.mkdir(parents=True)
+        (usb / "idProduct").write_text("3fc7\n")
+        for vendor in ("2a39", "0424"):
+            (usb / "idVendor").write_text(vendor + "\n")
+            self.assertEqual(devices.connected(), {"digiface", "ucx2", "babyface"})
+            self.assertIs(devices.detect("babyface"), DEVICES["babyface"])
+            self.assertIs(devices.detect("digiface"), DEVICES["digiface"])
+        (usb / "idVendor").write_text("1234\n")
+        self.assertFalse(DEVICES["babyface"].present())
+        (usb / "idVendor").write_text("2a39\n")
+        for pid in ("3fc0", "3fb0", "3fa0", "invalid"):
+            (usb / "idProduct").write_text(pid + "\n")
+            self.assertFalse(DEVICES["babyface"].present())
 
 
 class CommandsTest(unittest.TestCase):
@@ -382,13 +399,14 @@ class DeviceListTest(WindowCase):
         from openface_mixer import settings_panel
         box = self.w.settings.device
         names = [d.name for d in DEVICES.values()]
-        with mock.patch.object(settings_panel, "connected", lambda: {"digiface", "ff802usb"}):
+        connected = {"digiface", "babyface", "ff802usb"}
+        with mock.patch.object(settings_panel, "connected", return_value=connected):
             box.showPopup()
             self.settle()
             shown = [box.itemText(i) for i in range(box.count())]
             box.hidePopup()
             self.settle()
-        marked = {DEVICES["digiface"].name, DEVICES["ff802usb"].name}
+        marked = {DEVICES[key].name for key in connected}
         self.assertEqual(shown, [n + " (connected)" if n in marked else n for n in names])
         self.assertEqual([t.replace(" (connected)", "") for t in shown], names)  # same order
         self.assertEqual([box.itemText(i) for i in range(box.count())], names)

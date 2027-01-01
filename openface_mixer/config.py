@@ -125,8 +125,9 @@ def fresh_state(st, dev=DEFAULT):
     has them at 0 dB, and what the interface was set to before is not known: the phones could
     become much louder than they were (issue #90). The Digiface keeps the default, because its
     kernel driver has already set it that way. ofm_matrix_default() does the same."""
-    if dev.key == "babyfacepro":
-        st["stereo"]["in"][2:6] = [True] * 4
+    if dev.key in ("babyface", "babyfacepro"):
+        first_adat = dev.analog_inputs // 2
+        st["stereo"]["in"][first_adat:first_adat + 4] = [True] * 4
     if dev.fresh_outputs_off:
         for out in st["out"]:
             out["gain"] = None

@@ -61,6 +61,7 @@ def main():
         subprocess.run(compiler + ["-std=gnu11", "-Wno-unused-parameter", "-pthread",
                        "-o", str(engine), str(ROOT / "tests/test_routing_engine.c")]
                        + [str(ROOT / "engine" / name) for name in (
+                           "babyface.c", "babyface_hwdep.c",
                            "babyface_pro.c", "backend_digiface.c", "digiface_usb.c", "fireface_fw.c",
                            "fireface_usb.c", "hdspe.c", "matrix_file.c")]
                        + pw_flags + ["-lm"], check=True)

@@ -458,6 +458,8 @@ static void check_meter_rates(void)
 		unsigned int us, idle_us;
 	} want[] = {
 		{ &ofm_backend_digiface, 10000, 1000000 },
+		{ &ofm_backend_babyface, 10000, 500000 },
+		{ &ofm_backend_babyfacepro, 10000, 500000 },
 		{ &ofm_backend_ff802, 30000, 1000000 },
 		{ &ofm_backend_ufxfw, 30000, 1000000 },
 		{ &ofm_backend_ff800, 30000, 1000000 },
@@ -1469,6 +1471,11 @@ static void check_engine_defaults(void)
 	check("automatic hardware links enabled by default", d.no_autolink, 0);
 }
 
+static const char *no_pcm_node(void *h)
+{
+	return NULL;
+}
+
 static void check_desktop_hardware_gate(struct ofm_shm *s)
 {
 	static struct data d;
@@ -1485,6 +1492,10 @@ static void check_desktop_hardware_gate(struct ofm_shm *s)
 	check("no desktop sink without connected hardware", fake_pw.loads, 0);
 
 	fake.open = true;
+	fake_backend.out_node = no_pcm_node;
+	pw_tick(&d);
+	check("mixer-only hardware has no desktop sink", fake_pw.loads, 0);
+	fake_backend.out_node = NULL;
 	pw_tick(&d);
 	check("desktop sink created when hardware connects", fake_pw.loads, 1);
 	check("hardware availability recorded", d.pw_hw_open, 1);

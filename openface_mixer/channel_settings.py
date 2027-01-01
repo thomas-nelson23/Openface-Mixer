@@ -1,5 +1,7 @@
 """Per-channel settings popup, like TotalMix's channel settings (the wrench on each strip).
 
+Babyface: gain and 48V on AN 1/2, plus Hi-Z on AN 2.
+
 Fireface 802: phase invert on every hardware input and output, Level and Gain on AN 1-8 inputs,
 48V and Inst on AN 9-12, and Level on AN 1-8 outputs. On a stereo strip the settings apply to
 both channels, except phase, which is per side.
@@ -26,12 +28,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import babyface
 from . import fireface400 as ff400
 from . import fireface800 as ff800
 from . import fireface802 as ff
 from . import fx
 from . import ucx2, ufx, ufx2, ufx3, ufxplus
 from .fx_panels import LevelKnob, ValueKnob
+from .settings_panel import ClickOnlyComboBox
 from .theme import key_label, px
 
 
@@ -67,7 +71,8 @@ class ChannelSettings(QFrame):
         grid.setVerticalSpacing(px(5))
         lay.addLayout(grid)
         if kind != "play":
-            {ff800: self._build_ff800, ff400: self._build_ff400, ucx2: self._build_ucx2,
+            {babyface: self._build_babyface, ff800: self._build_ff800,
+             ff400: self._build_ff400, ucx2: self._build_ucx2,
              ufx: self._build_ufx, ufx2: self._build_ufx2,
              ufx3: self._build_ufx3, ufxplus: self._build_ufxplus}.get(
                 dev.proto, self._build_ff802)(grid)
@@ -201,6 +206,31 @@ class ChannelSettings(QFrame):
         box.toggled.connect(lambda on: self._set(values, indices, on))
         grid.addWidget(box, row, 0, 1, 2)
         return row + 1
+
+    def _build_babyface(self, grid):
+        # Separate the two preamps even on a linked strip. No hardware readback,
+        # so choosing a value on one must never change the other.
+        def control(row, label, values, key, choices, labels):
+            grid.addWidget(key_label(label), row, 0)
+            combo = ClickOnlyComboBox()
+            combo.addItems(labels)
+            combo.setCurrentIndex(choices.index(values[key]))
+            combo.activated.connect(lambda i: self._set(values, [key], choices[i]))
+            grid.addWidget(combo, row, 1)
+
+        gains = ["Unchanged"] + [f"{db} dB" for db in babyface.GAINS[1:]]
+        switch = (None, False, True), ["Unchanged", "Off", "On"]
+        row = 0
+        for c in self.channels:
+            name = f"AN {c + 1}"
+            control(row, f"{name} gain", self.s["gain"], c, babyface.GAINS, gains)
+            control(row + 1, f"{name} 48V phantom power", self.s["p48"], c, *switch)
+            row += 2
+            if c == 1:
+                control(row, "AN 2 Hi-Z (instrument)", self.s, "hiz", *switch)
+                row += 1
+        grid.addWidget(QLabel("Selected values are restored on reconnect.\n"
+                              "Unchanged leaves the hardware setting alone."), row, 0, 1, 2)
 
     def _build_ff802(self, grid):
         kind, channels = self.kind, self.channels

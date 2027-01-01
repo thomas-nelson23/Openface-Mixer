@@ -1,6 +1,5 @@
 /* Babyface Pro / Pro FS: ALSA controls from snd-usb-audio (CC) or
  * snd-usb-babyface-pro. */
-#include <endian.h>
 #include <errno.h>
 #include <linux/usbdevice_fs.h>
 #include <fcntl.h>
@@ -12,6 +11,7 @@
 #include <sound/asound.h>
 
 #include "backend.h"
+#include "babyface_meters.h"
 #include "digiface_usb.h"
 
 enum model { PRO_CC, PRO_NATIVE };
@@ -205,34 +205,6 @@ static int open_meters(int card)
 	return fd;
 }
 
-/* Packet layout documented by Ismaïl Bahloul in TuxMix, babyface_meters.rs.
- * 40 little-endian powers followed by 40 peaks. Skip playback padding
- * (24-25) and the FX return (38-39). The device holds peaks between reads. */
-static int decode_meters(struct ofm_shm *s, const unsigned char *data, int bytes)
-{
-	if (bytes != 480)
-		return -EMSGSIZE;
-	for (int slot = 0; slot < 38; slot++) {
-		if (slot == 24 || slot == 25)
-			continue;
-		uint64_t power;
-		uint32_t peak;
-		memcpy(&power, data + 8 * slot, sizeof(power));
-		memcpy(&peak, data + 320 + 4 * slot, sizeof(peak));
-		float p = (le32toh(peak) & ~15u) / 0x1p27f;
-		float rms = sqrt(le64toh(power) / 0x1p55);
-		if (slot < 24) {
-			int k = slot < 12 ? slot : OFM_N_IN + slot - 12;
-			raise_peak(&s->peak_src[k], p);
-			raise_peak(&s->rms_src[k], rms);
-		} else {
-			raise_peak(&s->peak_out[slot - 26], p);
-			raise_peak(&s->rms_out[slot - 26], rms);
-		}
-	}
-	return 0;
-}
-
 static int meters(void *h, struct ofm_shm *s)
 {
 	struct babyface *b = h;
@@ -243,7 +215,7 @@ static int meters(void *h, struct ofm_shm *s)
 		.ep = 0x85, .len = sizeof(packet), .timeout = 8, .data = packet,
 	};
 	int n = ioctl(b->meter_fd, USBDEVFS_BULK, &readout);
-	int result = n < 0 ? -errno : decode_meters(s, packet, n);
+	int result = n < 0 ? -errno : babyface_meters(s, packet, n, 12);
 	if (result < 0) {
 		close(b->meter_fd);
 		b->meter_fd = -1;

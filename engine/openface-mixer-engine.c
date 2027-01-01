@@ -9,7 +9,8 @@
  * device is a backend (backend.h): the Digiface USB over USB (digiface_usb.c), the Fireface 802,
  * UFX, 800 or 400 over FireWire (fireface_fw.c), the Fireface 802, UCX II, UFX, UFX II, UFX III or UFX+
  * over USB in Class Compliant mode (fireface_usb.c), or an HDSPe RayDAT, AIO, AIO Pro or AES PCIe
- * card through its kernel driver (hdspe.c).
+ * card through its kernel driver (hdspe.c). The Babyface uses vendor USB transfers
+ * (babyface.c), the Babyface Pro series ALSA controls (babyface_pro.c).
  *
  * The engine creates one virtual PipeWire playback sink with ports for selected output pairs,
  * linked to the corresponding interface playback channels. It runs one process per device (a lock on the shared
@@ -18,7 +19,7 @@
  *
  * Options:
  *   --device KEY    digiface (default), ff802, ufxfw, ff802usb, ucx2, ufx, ufx2, ufx3, ufxplus, ff800,
- *                   ff400, babyfacepro, raydat, aio, aiopro or aes
+ *                   ff400, babyface, babyfacepro, raydat, aio, aiopro or aes
  *   --no-sink       do not create PipeWire nodes
  *   --no-autolink   legacy test option; do not link PipeWire nodes
  */
@@ -1371,12 +1372,19 @@ static int nodes_read(const struct data *d, struct pw_node_cfg *cfg)
 	return n;
 }
 
+/* A mixer-only USB connection has no PCM node to route desktop audio to. */
+static bool pcm_available(const struct data *d)
+{
+	return d->be->is_open(d->hw) &&
+		(!d->be->out_node || d->be->out_node_card || d->be->out_node(d->hw));
+}
+
 static void nodes_apply(struct data *d)
 {
 	for (int i = 0; i < d->n_nodes; i++) {
 		struct pw_node *n = d->nodes[i];
 		bool wanted = d->core && !d->pw_lost && !d->no_sink &&
-			d->be->is_open(d->hw) && n->cfg.aggregate && n->cfg.playback_enabled;
+			pcm_available(d) && n->cfg.aggregate && n->cfg.playback_enabled;
 		if (wanted && !n->module)
 			d->pw->load(d, n);
 		else if (!wanted && n->module)
@@ -1902,7 +1910,7 @@ static bool routing_update_mappings(struct data *d)
 
 static void routing_sync(struct data *d)
 {
-	if (!d->core || d->pw_lost || d->no_sink || !d->be->is_open(d->hw)) {
+	if (!d->core || d->pw_lost || d->no_sink || !pcm_available(d)) {
 		routing_drop(d);
 		return;
 	}
@@ -2290,7 +2298,7 @@ static void pw_tick(struct data *d)
 		d->pw_tried = d->hw_ticks;   /* the next try in a second: PipeWire takes a moment */
 	} else if (d->core == NULL && d->hw_ticks - d->pw_tried >= HW_RETRY_TICKS)
 		pw_connect(d);
-	bool hw_open = d->be->is_open(d->hw);
+	bool hw_open = pcm_available(d);
 	if (hw_open != d->pw_hw_open) {
 		d->pw_hw_open = hw_open;
 		nodes_apply(d);
@@ -2416,7 +2424,7 @@ int main(int argc, char *argv[])
 		&ofm_backend_ufx, &ofm_backend_ufx2, &ofm_backend_ufx3, &ofm_backend_ufxplus,
 		&ofm_backend_ff800, &ofm_backend_ff400, &ofm_backend_raydat, &ofm_backend_aio,
 		&ofm_backend_aiopro, &ofm_backend_aes,
-		&ofm_backend_babyfacepro,
+		&ofm_backend_babyface, &ofm_backend_babyfacepro,
 	};
 	d.be = &ofm_backend_digiface;
 	for (int i = 1; i < argc; i++) {

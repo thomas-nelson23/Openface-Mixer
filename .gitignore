@@ -23,4 +23,6 @@ tests/test_true_peak
 tests/test_engine_loop
 tests/fake_interface
 tests/test_babyface_pro
+tests/test_babyface
+tests/test_babyface_hwdep
 /dist/

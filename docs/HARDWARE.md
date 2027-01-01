@@ -1,6 +1,6 @@
 # Hardware notes
 
-Openface Mixer supports the RME Babyface Pro and Pro FS, Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
+Openface Mixer supports the RME Babyface, Babyface Pro and Pro FS, Digiface USB, Fireface 802 (FireWire and USB), Fireface UFX
 (FireWire and USB), UCX II, UFX II, UFX III and UFX+ (USB), Fireface 800 and 400 (FireWire), and HDSPe
 RayDAT (PCIe), and reads
 the RME ARC USB remote.
@@ -8,6 +8,60 @@ the RME ARC USB remote.
 Openface Mixer controls the interface's hardware mixer. Desktop Audio can optionally expose
 multiple separately named playback endpoints in PipeWire. Each endpoint can use Stereo, Quad,
 5.1, 6.0 Front, 7.1 or Cube and maps its speaker pairs to hardware playback pairs.
+
+# RME Babyface
+
+Choose **RME Babyface** (`openface-mixer --device babyface`) for the original model
+in proprietary USB mode (`2a39:3fc7` or `0424:3fc7`). It has a separate mix from
+the Pro models. Class Compliant mode on the original Babyface is outside this profile.
+
+**Starting the engine replaces the hardware mix.** A new mix routes playback to
+the matching outputs and starts every output off. Select a destination, raise the
+desired input or playback sends, then bring up the output level gradually. AN 1/2
+are the analog inputs and main outputs. PH 3/4 are the headphones. ADAT adds eight
+channels each way at single speed, four at double speed and two at quad speed.
+
+Open the settings on AN 1 or AN 2 to set gain (0 dB or 9–60 dB in 3 dB steps)
+and 48 V phantom power. AN 2 also has a Hi-Z instrument switch. Each control
+defaults to **Unchanged**. Selecting a value applies it and saves it for reconnect,
+including phantom power. Returning to **Unchanged** leaves the current hardware
+value in place. The engine cannot read the existing mix or follow front-panel changes.
+
+## Mixer access and audio
+
+- **Mixer only** works directly over USB, including peak and RMS meters. The engine
+  leaves the audio and MIDI interfaces alone. No ALSA card is required. `make install`
+  supplies the USB rule. To use a checkout without installing the app, run the following
+  commands and reconnect the Babyface.
+
+  ```sh
+  sudo install -Dm644 packaging/70-rme-babyface-pro.rules /etc/udev/rules.d/70-rme-babyface-pro.rules
+  sudo udevadm control --reload
+  ```
+
+- **Computer playback and recording** require a separate PCM driver. Openface has
+  experimental support for [TotalControl's snd-fireface-uc](https://github.com/jspx-projects/TotalControl/tree/6ebeba30cbfab7db0bbc7aca4d10e6c836bc321d/kernel)
+  with hwdep ABI 9. When that driver owns the interface, Openface uses its
+  `/dev/snd/hwC*D0` control node. Close other mixers, including the TotalControl
+  server, so only one reader consumes meter events. Use PipeWire's **Pro Audio**
+  profile for all channels. The two extra FX channels in each PCM direction
+  are excluded from the mixer.
+
+## Protocol and verification
+
+The [TotalControl Babyface classic protocol](https://github.com/jspx-projects/TotalControl/blob/6ebeba30cbfab7db0bbc7aca4d10e6c836bc321d/docs/spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md)
+describes the vendor requests. Request `0x12` sets the 264 sends and 12 masters.
+Rows have a stride of 24, with playback starting at source 10. USB interface 1
+supplies 456-byte packets on bulk IN endpoint `0x85`. The 38 powers precede 38
+peaks. Inputs start at slot 0, playback at 10 and outputs at 24.
+
+Direct USB detection, rate status and meter reads were checked on a `2a39:3fc7`
+unit with firmware 226 at 44.1 kHz. On the same unit, `snd-fireface-uc` with
+`ucx_if5=0` (isochronous interface 0) provided rate and meter reads through
+hwdep at 48 kHz. Simultaneous 14-channel playback and 12-channel capture ran
+through both ALSA and PipeWire Pro Audio. These tests played silence and
+discarded captured samples. Mixer and preamp writes have only been tested
+with simulated transfers.
 
 # RME Babyface Pro and Pro FS
 
@@ -1110,6 +1164,6 @@ effects* / *Paste effects* to reuse settings.
 | HDSPe MADI, MADI FX, MADIface USB/XT/Pro | Not implemented yet; the MADI FX also has no Linux mixer driver |
 | Fireface 802 FS | Its Class Compliant mixer protocol is only partially documented |
 | Fireface UCX (original) | Its FireWire mic channel DSP protocol isn't documented for Linux |
-| Babyface, Fireface UC | No Linux access to their mixers |
+| Fireface UC | No Openface mixer backend yet |
 | HDSP 9632/9652, Multiface, Digiface (PCI), RPM | The older `snd-hdsp` driver: firmware loading and a different mixer; the RPM has no mixer |
 | Digiface Dante, AVB and Ravenna interfaces | Network audio with no Linux control path |

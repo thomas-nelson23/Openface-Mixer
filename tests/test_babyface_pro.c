@@ -52,8 +52,8 @@ static void check_meters(void)
 		packet[320 + 4*i + 3] = 2;
 		packet[320 + 4*i] = 15;
 	}
-	assert(decode_meters(&s, packet, 479) == -EMSGSIZE && !s.peak_src[0]);
-	assert(decode_meters(&s, packet, 480) == 0);
+	assert(babyface_meters(&s, packet, 479, 12) == -EMSGSIZE && !s.peak_src[0]);
+	assert(babyface_meters(&s, packet, 480, 12) == 0);
 	for (int i = 0; i < 12; i++) {
 		assert(s.rms_src[i] == 0.5f && s.peak_src[i] == 0.25f);
 		assert(s.rms_src[OFM_N_IN+i] == 0.5f && s.peak_src[OFM_N_IN+i] == 0.25f);
@@ -63,7 +63,7 @@ static void check_meters(void)
 	memset(packet, 0, sizeof(packet));
 	packet[320 + 4*12 + 3] = 8;
 	packet[320 + 4*26 + 3] = 4;
-	assert(decode_meters(&s, packet, 480) == 0);
+	assert(babyface_meters(&s, packet, 480, 12) == 0);
 	assert(s.peak_src[OFM_N_IN] == 1 && s.peak_out[0] == 0.5f);
 	assert(s.peak_src[0] == 0.25f && s.rms_out[0] == 0.5f);
 }

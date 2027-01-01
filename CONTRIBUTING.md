@@ -11,6 +11,9 @@ engine/                 C engine that drives the interface's DSP mixer. Builds t
   backend.h             what a device backend provides (open, status, sync, meters)
   backend_digiface.c    the Digiface backend, on top of digiface_usb.c
   digiface_usb.c        libusb: mixer nodes, output faders, status, level meters
+  babyface.c            original Babyface proprietary USB mixer and preamps
+  babyface_hwdep.c      optional snd-fireface-uc control and meter transport
+  babyface_pro.c        Babyface Pro / Pro FS ALSA mixer and USB meters
   fireface_fw.c         Fireface 802/UFX, 800 and 400 backends: FireWire transactions for mixer, settings, meters
   fireface_usb.c        Fireface 802, UCX II and UFX models over USB (Class Compliant): SysEx through the ALSA sequencer
   hdspe.c               HDSPe RayDAT/AIO/AIO Pro/AES backend: snd-hdspm/snd-hdspe Mixer control and meters
